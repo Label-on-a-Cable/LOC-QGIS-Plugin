@@ -41,9 +41,11 @@ from ..models.mapping import (
     FieldMapping,
     LayerMapping,
     MappingPreset,
+    active_preset_name,
     delete_preset,
     load_all_presets,
     save_preset,
+    set_active_preset_name,
 )
 from ..services.api_client import ApiClient
 
@@ -276,9 +278,15 @@ class CategoryMappingDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _refresh_preset_combo(self):
+        """List the saved presets, on the one last loaded or saved (the
+        combo used to land on the first name alphabetically, which read as
+        the mapping having been reset, and Load would then apply it)."""
         self._preset_combo.clear()
         for name in sorted(load_all_presets()):
             self._preset_combo.addItem(name)
+        idx = self._preset_combo.findText(active_preset_name())
+        if idx >= 0:
+            self._preset_combo.setCurrentIndex(idx)
 
     def _save_preset(self):
         name, ok = QInputDialog.getText(
@@ -295,8 +303,8 @@ class CategoryMappingDialog(QDialog):
             snap_tolerance=self._snap_spin.value(),
         )
         save_preset(preset)
+        set_active_preset_name(name.strip())
         self._refresh_preset_combo()
-        self._preset_combo.setCurrentText(name.strip())
 
     def _load_preset(self):
         name = self._preset_combo.currentText()
@@ -306,6 +314,7 @@ class CategoryMappingDialog(QDialog):
         preset = presets.get(name)
         if not preset:
             return
+        set_active_preset_name(name)
         if preset.snap_tolerance is not None:
             self._snap_spin.setValue(preset.snap_tolerance)
         lookup_by_id = {lm.layer_id: lm for lm in preset.layer_mappings}
@@ -341,6 +350,8 @@ class CategoryMappingDialog(QDialog):
         ) != MB_YES:
             return
         delete_preset(name)
+        if name == active_preset_name():
+            set_active_preset_name("")
         self._refresh_preset_combo()
 
 

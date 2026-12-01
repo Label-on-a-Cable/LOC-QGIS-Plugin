@@ -236,6 +236,25 @@ class TestCategoryMappingDialog:
         dlg._load_preset()    # empty combo → no-op
         dlg._delete_preset()
 
+    def test_reopens_on_the_preset_last_loaded(self, qtbot, authed_api, layers, msgbox):
+        """Reported 1 Dec 2026: load "test", push, reopen Category Mapping and
+        the box showed "Ratoath FTTH - Full" (first alphabetically)."""
+        maps = network_mappings(layers)
+        save_preset(MappingPreset(name="Ratoath FTTH - Full", layer_mappings=maps))
+        save_preset(MappingPreset(name="test", layer_mappings=maps))
+        dlg = open_dialog(qtbot, authed_api, current=maps)
+        dlg._preset_combo.setCurrentText("test")
+        dlg._load_preset()
+        dlg.close()
+
+        dlg = open_dialog(qtbot, authed_api, current=maps)
+        assert dlg._preset_combo.currentText() == "test"
+
+        dlg._delete_preset()  # default answer: Yes
+        dlg.close()
+        dlg = open_dialog(qtbot, authed_api, current=maps)
+        assert dlg._preset_combo.currentText() == "Ratoath FTTH - Full"
+
     def test_preset_matches_by_layer_name_and_resets_others(self, qtbot, authed_api, layers):
         maps = network_mappings(layers)
         for m in maps:

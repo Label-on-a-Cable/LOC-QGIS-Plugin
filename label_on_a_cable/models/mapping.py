@@ -11,6 +11,11 @@ from typing import Dict, List, Optional
 from qgis.core import QgsSettings
 
 _PRESETS_KEY = "LOC/mapping_presets"
+# The preset last loaded or saved, so Category Mapping reopens on it rather
+# than on whichever name sorts first.  Kept in the project (and, for a
+# project that has none yet, as the last one used anywhere).
+_ACTIVE_SCOPE, _ACTIVE_ENTRY = "LOC", "active_mapping_preset"
+_ACTIVE_KEY = "LOC/active_mapping_preset"
 
 # A stop's identity comes from the structure point and the reviewed
 # label, never from the line feature, so these are never stop fields.
@@ -182,3 +187,24 @@ def _write_presets(presets: Dict[str, MappingPreset]) -> None:
     s = QgsSettings()
     data = {name: p.to_dict() for name, p in presets.items()}
     s.setValue(_PRESETS_KEY, json.dumps(data))
+
+
+def active_preset_name() -> str:
+    """The preset last loaded or saved for this project, or ''."""
+    from qgis.core import QgsProject
+    name, ok = QgsProject.instance().readEntry(_ACTIVE_SCOPE, _ACTIVE_ENTRY, "")
+    if ok and name:
+        return name
+    return QgsSettings().value(_ACTIVE_KEY, "") or ""
+
+
+def set_active_preset_name(name: str) -> None:
+    """Remember *name* as the preset in use ('' forgets it)."""
+    from qgis.core import QgsProject
+    project = QgsProject.instance()
+    if name:
+        project.writeEntry(_ACTIVE_SCOPE, _ACTIVE_ENTRY, name)
+        QgsSettings().setValue(_ACTIVE_KEY, name)
+        return
+    project.removeEntry(_ACTIVE_SCOPE, _ACTIVE_ENTRY)
+    QgsSettings().remove(_ACTIVE_KEY)
