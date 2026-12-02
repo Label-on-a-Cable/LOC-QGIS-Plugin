@@ -171,6 +171,23 @@ def _parse(v) -> Optional[dict]:
 # The merge
 # ----------------------------------------------------------------------
 
+def _blanks_as_base(mf, bf):
+    """A blank on the map over a blank (or missing) pulled value is not an
+    edit: it becomes the pulled value, so the merge then sends LOC's.  A
+    layer with no raw JSON to patch (the user's own layer beside the pulled
+    one) builds every empty field as "N/A", which read as the user's edit
+    and wrote "N/A" into LOC (staging own-layers re-run, 2 Dec 2026)."""
+    if not isinstance(mf, dict):
+        return
+    bf = bf if isinstance(bf, dict) else {}
+    for k in list(mf):
+        if _blank(mf[k]) and _blank(bf.get(k)):
+            if k in bf:
+                mf[k] = copy.deepcopy(bf[k])
+            else:
+                del mf[k]
+
+
 def _merge_record(mine: dict, base: dict, theirs: dict, uid: str,
                   report: RebaseReport) -> bool:
     """Rebase *mine* in place.  Returns True when the map changed it."""
@@ -187,6 +204,11 @@ def _merge_record(mine: dict, base: dict, theirs: dict, uid: str,
             pushed.append((path, copy.deepcopy(m)))
             if not _same(key, t, b) and not _same(key, t, m):
                 report.conflicts.append(Conflict(uid, label, b, m, t, mine, path))
+
+    _blanks_as_base(mine.get("fields"), base.get("fields"))
+    if isinstance(mine.get("LOCDestination"), dict) and isinstance(base.get("LOCDestination"), dict):
+        _blanks_as_base(mine["LOCDestination"].get("destination_fields"),
+                        base["LOCDestination"].get("destination_fields"))
 
     for key in list(mine.keys()):
         if key in _KEEP_MINE or key not in base or key not in theirs:

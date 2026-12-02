@@ -55,3 +55,37 @@ def test_cable_destination_fields_too():
     assert dual["fields"] == {}
     assert dual["LOCDestination"]["destination_fields"] == {"Duct": "D1"}
     assert report.local_changes == 0
+
+
+def test_blank_over_blank_base_is_not_an_edit():
+    """Own layer beside the pulled layer: the pulled copy is the base, but
+    the own layer has no raw JSON to patch, so its empty fields come out
+    as "N/A" and read as edits (staging re-run, 2 Dec 2026: LA-001)."""
+    base_rec = _live("a", {"Color": "red", "MAC": ""})["singleLOCs"][0]
+    entry = _single("a", {"Color": "red", "MAC": "N/A", "Size": "N/A"})
+    report = rebase_payload({"single_locs": [entry]}, PulledBase({"a": base_rec}),
+                            _live("a", {"Color": "red", "MAC": ""}))
+    assert entry["attributes"]["fields"] == {"Color": "red", "MAC": ""}
+    assert report.local_changes == 0 and not report.base_updates
+
+
+def test_blank_over_blank_base_takes_what_loc_filled_in():
+    base_rec = _live("a", {"Color": "red"})["singleLOCs"][0]
+    entry = _single("a", {"Color": "red", "Size": "N/A"})
+    report = rebase_payload({"single_locs": [entry]}, PulledBase({"a": base_rec}),
+                            _live("a", {"Color": "red", "Size": "L"}))
+    assert entry["attributes"]["fields"] == {"Color": "red", "Size": "L"}
+    assert report.local_changes == 0
+
+
+def test_cable_destination_blank_over_blank_base():
+    rec = {"loc_id": "c", "unique_asset_id": "LA-001", "actual_asset_name": "LA-001",
+           "origin_longitude": -6.1, "origin_latitude": 53.4, "fields": {},
+           "LOCDestination": {"destination_fields": {"Duct": "D1"}}}
+    import copy
+    dual = copy.deepcopy(rec)
+    dual["LOCDestination"]["destination_fields"]["Fibres"] = "N/A"
+    report = rebase_payload({"dual_locs": [dual]}, PulledBase({"c": copy.deepcopy(rec)}),
+                            {"dualLOCs": [copy.deepcopy(rec)]})
+    assert dual["LOCDestination"]["destination_fields"] == {"Duct": "D1"}
+    assert report.local_changes == 0
