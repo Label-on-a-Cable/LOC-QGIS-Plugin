@@ -246,6 +246,41 @@ def _differs(mine: dict, theirs: dict) -> bool:
     return False
 
 
+#: What an empty QGIS value is sent as (export_builder._BLANK_FIELD_VALUES).
+_BLANK = ("", "N/A", "NULL", "None")
+
+
+def _blank(v) -> bool:
+    return v is None or str(v) in _BLANK
+
+
+def _keep_locs_blanks(mf, tf):
+    """A blank on the map over a value LOC never filled in sends LOC's own
+    (or no key), so an empty field does not come back as "N/A"."""
+    if not isinstance(mf, dict):
+        return
+    tf = tf if isinstance(tf, dict) else {}
+    for k in list(mf):
+        if _blank(mf[k]) and _blank(tf.get(k)):
+            if k in tf:
+                mf[k] = tf[k]
+            else:
+                del mf[k]
+
+
+def _without_base(rec: dict, theirs: dict):
+    """No pulled copy (own layers, drawn, matched by Sync): blanks on the
+    map stand for "nothing here", not an edit, where LOC is blank too.
+    Without this, every empty category field went out as "N/A", and a push
+    from the user's own layer updated records nobody had edited (staging
+    own-layers run, 2 Dec 2026)."""
+    _keep_locs_blanks(rec.get("fields"), theirs.get("fields"))
+    md, td = rec.get("LOCDestination"), theirs.get("LOCDestination")
+    if isinstance(md, dict):
+        _keep_locs_blanks(md.get("destination_fields"),
+                          td.get("destination_fields") if isinstance(td, dict) else None)
+
+
 def _sync_single_wrapper(entry: dict):
     at = entry.get("attributes") or {}
     for k in ("unique_asset_id", "actual_asset_name"):
@@ -327,6 +362,7 @@ def rebase_payload(payload: dict, base: PulledBase, live: dict) -> RebaseReport:
                 report.new_records += 1
             elif t is not None:
                 report.without_base += 1
+                _without_base(rec, t)
                 # No pulled copy, so no telling who changed what: a record
                 # that differs from LOC may hold an unpushed edit.
                 return _differs(rec, t)
