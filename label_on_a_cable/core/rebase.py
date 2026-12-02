@@ -375,9 +375,23 @@ def rebase_payload(payload: dict, base: PulledBase, live: dict) -> RebaseReport:
     live_routes = _routes(live or {})
     seen_new = set()
 
-    def merge(rec: dict):
+    # Standalone records LOC matches by asset id when it does not know the
+    # loc_id (the user's own layer, another machine's stamp cache).  An asset
+    # id two records share is left out: the server's match is ambiguous too.
+    by_uid: Dict[Tuple[str, str], Optional[dict]] = {}
+    for kind, key in (("single", "singleLOCs"), ("dual", "dualLOCs")):
+        for r in (live or {}).get(key, []) or []:
+            u = r.get("unique_asset_id")
+            if u:
+                by_uid[(kind, u)] = None if (kind, u) in by_uid else r
+
+    def merge(rec: dict, uid: str = "", kind: str = ""):
         lid = rec.get("loc_id") or ""
         b, t = base.records.get(lid), theirs.get(lid)
+        if b is None and t is None and uid:
+            t = by_uid.get((kind, uid))
+            if t is not None:
+                lid = t.get("loc_id") or lid
         if b is None:
             if lid not in theirs and lid not in seen_new:
                 seen_new.add(lid)
@@ -397,11 +411,12 @@ def rebase_payload(payload: dict, base: PulledBase, live: dict) -> RebaseReport:
     for entry in payload.get("single_locs", []) or []:
         at = entry.get("attributes")
         if isinstance(at, dict):
-            changed += merge(at)
+            changed += merge(at, entry.get("unique_asset_id")
+                             or at.get("unique_asset_id") or "", "single")
             _sync_single_wrapper(entry)
             report._singles.append(entry)
     for d in payload.get("dual_locs", []) or []:
-        changed += merge(d)
+        changed += merge(d, d.get("unique_asset_id") or "", "dual")
     for m in payload.get("multiLocs", []) or []:
         dl = m.get("dualLoc") or {}
         changed += merge(dl)

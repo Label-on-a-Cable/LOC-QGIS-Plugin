@@ -89,3 +89,25 @@ def test_cable_destination_blank_over_blank_base():
                             {"dualLOCs": [copy.deepcopy(rec)]})
     assert dual["LOCDestination"]["destination_fields"] == {"Duct": "D1"}
     assert report.local_changes == 0
+
+
+def test_own_layer_record_under_a_new_loc_id_matches_loc_by_asset_id():
+    """The own-layer push as it really goes out (staging re-run, 2 Dec
+    2026): a loc_id LOC does not know, the asset id only on the wrapper.
+    LOC matches it by asset id, so the merge must too."""
+    entry = _single("new-id", {"Color": "red", "Size": "N/A"})
+    entry["attributes"].pop("unique_asset_id")
+    entry["unique_asset_id"] = "LA-001"
+    report = rebase_payload({"single_locs": [entry]}, PulledBase(),
+                            _live("a", {"Color": "red"}))
+    assert entry["fields"] == {"Color": "red"}
+    assert report.new_records == 0 and report.without_base == 1
+    assert report.local_changes == 0
+
+
+def test_asset_id_two_loc_records_share_is_not_matched():
+    entry = _single("new-id", {"Color": "red", "Size": "N/A"})
+    live = _live("a", {"Color": "red"})
+    live["singleLOCs"].append(dict(live["singleLOCs"][0], loc_id="b"))
+    report = rebase_payload({"single_locs": [entry]}, PulledBase(), live)
+    assert entry["fields"]["Size"] == "N/A" and report.new_records == 1
