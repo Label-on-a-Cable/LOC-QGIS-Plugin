@@ -24,7 +24,10 @@ from qgis.core import Qgis, QgsProject, QgsVectorLayer  # noqa: E402
 
 from label_on_a_cable.core.export_builder import (  # noqa: E402
     SyncReport,
+    align_route_ids,
     audit_export_coverage,
+    matched_loc_ids,
+    plan_deletions,
     predict_deletions,
     server_loc_index,
 )
@@ -141,10 +144,10 @@ class PredictDeletionsTests(unittest.TestCase):
         }])
         self.assertEqual(predict_deletions(payload, data), [])
 
-    def test_routed_stop_with_lost_loc_id_is_reported(self):
-        """Routed stops match by loc_id only, so a matching asset ID does
-        not save a stop whose loc_id was dropped (e.g. copied to a layer
-        without the hidden tracking fields)."""
+    def test_routed_stop_with_lost_loc_id_matches_within_the_route(self):
+        """loc-next 1.32.1: a routed stop whose loc_id the location does
+        not hold matches the stop in the same route with the same asset
+        ID, so it is not reported (it used to be, by loc_id only)."""
         data = {"multiLoc": [{
             "id": "m1",
             "dualLoc": _single("d2", "ROUTE-A"),
@@ -158,9 +161,71 @@ class PredictDeletionsTests(unittest.TestCase):
                        "singleLoc": {"loc_id": "",
                                      "unique_asset_id": "ROUTE-A_MH1"}}],
         }])
-        self.assertEqual(
-            predict_deletions(payload, data), [("ROUTE-A_MH1", "single")],
-        )
+        self.assertEqual(predict_deletions(payload, data), [])
+
+
+def _stop(lid, uid, n):
+    return {"stopNumber": n, "singleLoc": {"loc_id": lid, "origin_id": "o-" + lid,
+                                           "unique_asset_id": uid}}
+
+
+def _revived():
+    """Brandon, 7 Dec 2026: Vault 28 removed and pushed (binned with its
+    route stops), added back and pushed: Generate minted new stop ids and
+    LOC revived the binned stops under their old ones."""
+    live = {"multiLoc": [{
+        "id": "m1", "dualLoc": _single("d1", "OM_DUCT_1"),
+        "Stops": [_stop("s1", "OM_DUCT_1_Vault 27", 1),
+                  _stop("OLD", "OM_DUCT_1_Vault 28", 2)],
+    }], "singleLOCs": [_single("OLDCH", "Vault 28")]}
+    payload = _payload(
+        singles=[_sl_entry("Vault 28", "NEWCH")],
+        multis=[{"id": "m1", "dualLoc": {"loc_id": "d1", "unique_asset_id": "OM_DUCT_1"},
+                 "Stops": [_stop("s1", "OM_DUCT_1_Vault 27", 1),
+                           _stop("NEW", "OM_DUCT_1_Vault 28", 2)]}])
+    return payload, live
+
+
+class RevivedRouteRecordTests(unittest.TestCase):
+    def test_revived_stop_is_not_a_field_capture(self):
+        payload, live = _revived()
+        plan = plan_deletions(payload, live, True, {"d1", "s1", "NEW", "NEWCH"})
+        self.assertEqual(plan.kept, [])
+        self.assertEqual(plan.delete, [])
+
+    def test_revived_stop_is_not_listed_for_deletion(self):
+        payload, live = _revived()
+        self.assertEqual(predict_deletions(payload, live), [])
+
+    def test_align_gives_the_stop_locs_ids(self):
+        payload, live = _revived()
+        changed = align_route_ids(payload, live)
+        self.assertEqual(changed, [("NEW", "OLD", "OM_DUCT_1_Vault 28")])
+        sl = payload["multiLocs"][0]["Stops"][1]["singleLoc"]
+        self.assertEqual((sl["loc_id"], sl["origin_id"]), ("OLD", "o-OLD"))
+        self.assertEqual(align_route_ids(payload, live), [])
+
+    def test_known_ids_after_push_are_locs(self):
+        """A second delete of the re-added chamber must find LOC's id."""
+        payload, live = _revived()
+        self.assertEqual(matched_loc_ids(payload, live), {"d1", "s1", "OLD", "OLDCH"})
+
+    def test_stop_named_elsewhere_in_the_route_is_not_taken(self):
+        payload, live = _revived()
+        payload["multiLocs"][0]["Stops"].append(_stop("OLD", "OM_DUCT_1_Vault 28", 3))
+        self.assertEqual(align_route_ids(payload, live), [])
+
+    def test_two_new_stops_with_one_asset_id_take_one_record(self):
+        payload, live = _revived()
+        payload["multiLocs"][0]["Stops"].append(_stop("NEW2", "OM_DUCT_1_Vault 28", 3))
+        self.assertEqual([c[:2] for c in align_route_ids(payload, live)], [("NEW", "OLD")])
+
+    def test_other_route_is_not_searched(self):
+        payload, live = _revived()
+        payload["multiLocs"][0]["id"] = "m2"
+        self.assertEqual(align_route_ids(payload, live), [])
+        self.assertEqual(predict_deletions(payload, live),
+                         [("OM_DUCT_1_Vault 28", "single")])
 
 
 #: These tests build layers from the stub's constructor, so they only run

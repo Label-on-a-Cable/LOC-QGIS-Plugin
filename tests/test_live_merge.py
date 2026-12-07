@@ -18,7 +18,7 @@ location as LOC holds it, with one change, pushed through the API.
         tests/run_live_videos.sh --allow-push -k live_merge
 
 Rows covered here: 3h, 11, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 26c,
-27, 28.  Results go to ``matrix/merge.jsonl``.
+27, 28, 29.  Results go to ``matrix/merge.jsonl``.
 """
 
 import copy
@@ -733,6 +733,85 @@ def test_live_merge_28_deleted_vs_changed(mx, user):
     mx.step("deletion prompt lists S1", p["uid"], "listed" if p["uid"] in box.get("text", "")
             else "NOT listed", p["uid"] in box.get("text", ""))
     mx.check("LOC: S1 deleted although LOC changed it", s0, mx.server(), removed=[p["lid"]])
+
+
+def _route_lines(route_ids):
+    """The pulled route lines of *route_ids*: (layer, feature id, geometry)."""
+    import json
+    out = []
+    for layer in QgsProject.instance().mapLayers().values():
+        if not isinstance(layer, QgsVectorLayer) or layer.fields().indexOf("_mloc_json") < 0:
+            continue
+        for f in layer.getFeatures():
+            try:
+                rid = (json.loads(str(f["_mloc_json"])) or {}).get("id")
+            except ValueError:
+                continue
+            if rid in route_ids:
+                out.append((layer, f.id(), QgsGeometry(f.geometry())))
+    return out
+
+
+@title("Plan 29 · remove a structure on a route → push → add it back → push → push again")
+def test_live_merge_29_readded_structure(mx, user):
+    """Brandon, 7 Dec 2026: a chamber removed and pushed (it and its route
+    stops binned), added back and pushed (LOC revives the binned records
+    under their old ids; the plugin had minted new stop ids), then the
+    next push called the revived stops field captures (Map Is Behind LOC)
+    or, outside capture mode, listed them for deletion."""
+    lv = mx.lv
+    from test_live_videos import pull
+    pull(lv)
+    p = None
+    for n in (2, 4, 8, 16):                     # fewest route stops first
+        try:
+            p = next((c for c in standalone_points(lv, mx.baseline, n) if c["stops"]), None)
+        except AssertionError:
+            break
+        if p is not None:
+            break
+    if p is None:
+        pytest.skip("no structure with route stops on this location")
+    old_stops = set(p["stops"])
+    layer, f = find_point(p["lid"])
+    again = QgsFeature(layer.fields())
+    again.setAttributes([None if n.startswith("_") else f[n] for n in layer.fields().names()])
+    again.setGeometry(QgsGeometry(f.geometry()))
+    lines = _route_lines(set(p["stops"].values()))
+
+    user_delete(lv, layer, f.id(), p["uid"])
+    generate(lv)
+    close_review(lv)
+    push(mx, user, f"{p['uid']} removed → push", plan={"LOCs Will Be Deleted": "Yes"})
+    s1 = mx.server()
+    gone = {p["lid"], *old_stops} - set(records(s1))
+    mx.step("LOC: the structure and its route stops left", f"{1 + len(old_stops)} LOC(s)",
+            f"{len(gone)} left", gone == {p["lid"], *old_stops})
+
+    assert layer.startEditing() or layer.isEditable()
+    assert layer.addFeature(again)
+    assert layer.commitChanges(), layer.commitErrors()
+    for line_layer, fid, geom in lines:
+        assert line_layer.startEditing() or line_layer.isEditable()
+        assert line_layer.changeGeometry(fid, geom)
+        assert line_layer.commitChanges(), line_layer.commitErrors()
+    act(lv, f"Action: add {p['uid']} back where it stood, redraw its cable(s) "
+            "through it → Save Edits")
+    generate(lv)
+    close_review(lv)
+    push(mx, user, f"{p['uid']} added back → push", plan={"Map Is Behind LOC": "Push"})
+    s2 = mx.server()
+    back = {p["lid"], *old_stops} & set(records(s2))
+    mx.step("LOC revived the binned records under their old ids",
+            f"{1 + len(old_stops)} LOC(s) back", f"{len(back)} back",
+            back == {p["lid"], *old_stops})
+
+    nlog = len(user.log)
+    push(mx, user, "push again (Brandon: the next push from this map)", titles=[], want=(0, 0))
+    mx.check("LOC unchanged by the push again", s2, mx.server())
+    moved = [ln for ln in user.log[nlog:] if "take the id LOC holds" in ln]
+    if moved:
+        mx.step("observed: the map took LOC's ids", "noted", moved[0][:200], True)
 
 
 # keep the unused-import linters quiet for helpers used only in some modes

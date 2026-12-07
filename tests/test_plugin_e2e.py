@@ -578,6 +578,68 @@ class TestCaptureModeDeletes:
         assert any("3 LOC(s) moved to the recycle bin" in t for t in bar(ui))
         assert "Some LOCs Were Not Deleted" not in ui.msgbox.titles()
 
+    def _readd_chamber_flow(self, ui):
+        """Brandon, 7 Dec 2026: remove a corner chamber (it and its two
+        route stops leave LOC), push; add the same chamber back, push; then
+        edit something else and push.  The plugin minted new stop ids on
+        re-add, LOC revived the binned stops under their old ones, and the
+        third push called them field captures (Map Is Behind LOC)."""
+        from qgis.core import QgsFeature
+        layers = design_project(ui)
+        generate(ui)
+        push(ui)
+        chambers = layers["chambers"]
+        ch1 = next(f for f in chambers.getFeatures() if f["ChamberID"] == "CH1")
+        again = QgsFeature(chambers.fields())
+        again.setAttributes(ch1.attributes())
+        again.setGeometry(ch1.geometry())
+        ui.msgbox.default = YES
+        chambers.dataProvider().deleteFeatures([ch1.id()])
+        generate(ui)
+        push(ui)
+        assert "CH1" not in {s["unique_asset_id"] for s in self._all_singles(ui)}
+        assert len(ui.server.bin) == 3
+        chambers.dataProvider().addFeatures([again])
+        generate(ui)
+        push(ui)
+        assert ui.server.bin == []          # all three revived
+        poles = layers["poles"]
+        fid = next(f.id() for f in poles.getFeatures() if f["PoleID"] == "P5")
+        poles.dataProvider().changeAttributeValues(
+            {fid: {poles.fields().indexOf("Material"): "Steel"}})
+        generate(ui)
+        n = len(ui.msgbox.calls)
+        push(ui)
+        return layers, n
+
+    def _all_singles(self, ui):
+        st = ui.server.loc_state()
+        return list(st["single"].values()) + [
+            x["singleLoc"] for m in st["multi"].values() for x in m["Stops"]]
+
+    def test_readded_chamber_is_not_a_field_capture(self, ui):
+        self._capture(ui)
+        layers, n = self._readd_chamber_flow(ui)
+        assert [c[1] for c in ui.msgbox.calls[n:]] == []
+        stats = last_preview_stats(ui)
+        assert (stats["Created LOCs"], stats["Updated LOCs"]) == ("0", "1")
+        uids = [s["unique_asset_id"] for s in self._all_singles(ui)]
+        assert len(uids) == len(set(uids)), uids
+        # Removing it a second time still removes it from LOC.
+        chambers = layers["chambers"]
+        chambers.dataProvider().deleteFeatures(
+            [f.id() for f in chambers.getFeatures() if f["ChamberID"] == "CH1"])
+        generate(ui)
+        push(ui)
+        assert not any("CH1" in s["unique_asset_id"] for s in self._all_singles(ui))
+        assert len(ui.server.bin) == 3
+
+    def test_readded_chamber_is_not_listed_for_deletion(self, ui):
+        _layers, n = self._readd_chamber_flow(ui)
+        assert [c[1] for c in ui.msgbox.calls[n:]] == []
+        stats = last_preview_stats(ui)
+        assert (stats["Created LOCs"], stats["Deleted LOCs"]) == ("0", "0")
+
     def test_bulk_delete_is_filed_under_the_location_as_plugin_activity(self, ui):
         """LOC's history showed none of these deletes (12 Nov 2026): the
         request named no location and looked like the mobile app.  The
@@ -1701,6 +1763,47 @@ class TestPull:
                      if m["multiName"] == "CBL-001")["Stops"]
         uids = [x["singleLoc"]["unique_asset_id"] for x in stops]
         assert len(uids) == len(set(uids)) == 5, uids
+
+    @pytest.mark.parametrize("capture", [True, False])
+    def test_readded_structure_on_pulled_layers(self, ui, capture):
+        """Brandon's flow (7 Dec 2026) on a pulled project: remove a pole
+        on a route, push, draw it back, push, edit another pole, push.
+        LOC revived the binned stop under its old id; the route's pulled
+        copy held the new one, so the merge read it as removed and added
+        in LOC.  (A corner chamber does not rejoin: LOC's route is its
+        stops, so without it the pulled cable runs straight.)"""
+        from qgis.core import NULL, QgsFeature
+        if capture:
+            ui.server.capture_projects.add("p-1")
+        self._pull_project(ui)
+        generate(ui)
+        poles = self._layer_named("Pole (LOC)")
+        p3 = next(f for f in poles.getFeatures() if f["Unique Asset Identifier"] == "P3")
+        again = QgsFeature(poles.fields())
+        again.setAttributes([NULL if n.startswith("_") else p3[n]
+                             for n in poles.fields().names()])
+        again.setGeometry(p3.geometry())
+        ui.msgbox.default = YES
+        poles.dataProvider().deleteFeatures([p3.id()])
+        generate(ui)
+        push(ui)
+        assert len(ui.server.bin) == 2
+        poles.dataProvider().addFeatures([again])
+        generate(ui)
+        push(ui)
+        assert ui.server.bin == []
+        fid = next(f.id() for f in poles.getFeatures() if f["Unique Asset Identifier"] == "P5")
+        poles.dataProvider().changeAttributeValues({fid: {poles.fields().indexOf("Material"): "Wood"}})
+        generate(ui)
+        n = len(ui.msgbox.calls)
+        push(ui)
+        assert [c[1] for c in ui.msgbox.calls[n:]] == []
+        stats = last_preview_stats(ui)
+        assert (stats["Created LOCs"], stats["Deleted LOCs"]) == ("0", "0")
+        stops = next(m for m in ui.server.loc_state()["multi"].values()
+                     if m["multiName"] == "CBL-001")["Stops"]
+        uids = [x["singleLoc"]["unique_asset_id"] for x in stops]
+        assert "CBL-001_Pole 3" in uids and len(uids) == len(set(uids)), uids
 
     def test_stop_removed_in_review_stays_removed_after_generate(self, ui):
         """Pull → Generate → Remove a stop → push.  Later in the same

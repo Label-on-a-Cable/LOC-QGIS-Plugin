@@ -218,6 +218,72 @@ class FakeLocServer:
                 ids.add(s["singleLoc"]["loc_id"])
         return ids
 
+    def _binned(self, location_id, gone, st):
+        """Bin entries for *gone* ids of state *st*, with what a revive
+        needs (loc-next keeps the whole record in the bin)."""
+        recs = {}
+        for kind in ("single", "dual"):
+            recs.update({lid: (kind, r) for lid, r in st[kind].items()})
+        for m in st["multi"].values():
+            recs[m["dualLoc"]["loc_id"]] = ("dual", m["dualLoc"])
+            for x in m["Stops"]:
+                recs[x["singleLoc"]["loc_id"]] = ("single", x["singleLoc"])
+        out = []
+        for i in gone:
+            kind, r = recs.get(i, ("", {}))
+            out.append({"loc_id": i, "location_id": location_id, "kind": kind,
+                        "unique_asset_id": r.get("unique_asset_id"),
+                        "origin_id": r.get("origin_id")})
+        return out
+
+    def _revive(self, location_id, rec, kind, dry=False):
+        """loc-next v1.32.1: a push that would create a LOC the location's
+        bin holds (by loc_id, else by asset id and type) restores it under
+        its old id.  Returns the bin entry, or None."""
+        lid, uid = rec.get("loc_id"), rec.get("unique_asset_id")
+        mine = [b for b in self.bin if b["location_id"] == location_id]
+        hit = next((b for b in reversed(mine) if lid and b["loc_id"] == lid), None) \
+            or next((b for b in reversed(mine) if uid and b.get("unique_asset_id") == uid
+                     and b.get("kind") == kind), None)
+        if hit is not None and not dry:
+            self.bin.remove(hit)
+        return hit
+
+    def _resolve_routed(self, location_id, multis, dry=False):
+        """loc-next v1.32.1: a routed cable or stop whose loc_id the
+        location does not hold takes the record in the same route with the
+        same asset id (one the payload does not name by id), else a binned
+        record it revives.  Rewrites the payload's ids in place."""
+        st = self.loc_state(location_id)
+        held = self.all_loc_ids(location_id)
+        taken = set()
+        for mid, ml in multis.items():
+            old = st["multi"].get(mid)
+            recs = [ml["dualLoc"]] + [x["singleLoc"] for x in ml["Stops"]]
+            named = {r.get("loc_id") for r in recs}
+            members = []
+            if old:
+                members = [("dual", old["dualLoc"])] + [("single", x["singleLoc"])
+                                                       for x in old["Stops"]]
+            for kind, rec in [("dual", ml["dualLoc"])] + [("single", x["singleLoc"])
+                                                          for x in ml["Stops"]]:
+                if rec.get("loc_id") in held:
+                    continue
+                uid = rec.get("unique_asset_id")
+                hit = next((m for k, m in members if k == kind and uid
+                            and m.get("unique_asset_id") == uid
+                            and m["loc_id"] not in named and m["loc_id"] not in taken), None)
+                if hit is not None:
+                    rec["loc_id"] = hit["loc_id"]
+                    taken.add(hit["loc_id"])
+                    continue
+                b = self._revive(location_id, rec, kind, dry)
+                if b is not None:
+                    rec["loc_id"] = b["loc_id"]
+                    if b.get("origin_id"):
+                        rec["origin_id"] = b["origin_id"]
+                    taken.add(b["loc_id"])
+
     # ------------------------------------------------------------------
     # push handling (full replacement)
     # ------------------------------------------------------------------
@@ -292,8 +358,9 @@ class FakeLocServer:
 
     def _diff_stats(self, location_id, payload):
         st = self.loc_state(location_id)
-        singles, duals, multis = self._index_payload(payload)
+        singles, duals, multis = self._index_payload(copy.deepcopy(payload))
         by_uid = self._uid_index(location_id)
+        self._resolve_routed(location_id, multis, dry=True)
 
         created = updated = 0
         kept = set()               # stored loc_ids this push accounts for
@@ -344,18 +411,23 @@ class FakeLocServer:
         st = self.loc_state(location_id)
         singles, duals, multis = self._index_payload(payload)
         by_uid = self._uid_index(location_id)
+        self._resolve_routed(location_id, multis)
         # An updated standalone record keeps the loc_id the server already
         # holds for that asset id; server-owned fields survive the update
         # when the plugin omits them.
         stored_singles, stored_duals = {}, {}
         for lid, rec in singles.items():
-            old = self._standalone_match(location_id, by_uid, "single", lid, rec) or {}
+            old = self._standalone_match(location_id, by_uid, "single", lid, rec)
+            if old is None:
+                old = self._revive(location_id, rec, "single") or {}
             rec["loc_id"] = old.get("loc_id", lid)
             rec.setdefault("origin_status", old.get("origin_status", "unassigned"))
             rec.setdefault("notes", old.get("notes"))
             stored_singles[rec["loc_id"]] = rec
         for lid, rec in duals.items():
-            old = self._standalone_match(location_id, by_uid, "dual", lid, rec) or {}
+            old = self._standalone_match(location_id, by_uid, "dual", lid, rec)
+            if old is None:
+                old = self._revive(location_id, rec, "dual") or {}
             rec = {**rec, "loc_id": old.get("loc_id", lid)}
             stored_duals[rec["loc_id"]] = rec
         old = copy.deepcopy(st)
@@ -387,7 +459,7 @@ class FakeLocServer:
                 old_ids.add(m["dualLoc"]["loc_id"])
                 old_ids |= {x["singleLoc"]["loc_id"] for x in m["Stops"]}
             gone = old_ids - self.all_loc_ids(location_id)
-            self.bin += [{"loc_id": i, "location_id": location_id} for i in gone]
+            self.bin += self._binned(location_id, gone, old)
             self._log_deletes(location_id, gone, old)
         self.push_count += 1
 
@@ -419,6 +491,11 @@ class FakeLocServer:
                     where[x["singleLoc"]["loc_id"]] = (location_id, "stop", mid)
         if any(i not in where for i in ids):
             return False
+        binned = {}
+        for location_id in {where[i][0] for i in ids}:
+            binned.update({b["loc_id"]: b for b in self._binned(
+                location_id, [i for i in ids if where[i][0] == location_id],
+                self.state[location_id])})
         for location_id in {where[i][0] for i in ids}:
             self._log_deletes(location_id, [i for i in ids if where[i][0] == location_id],
                               self.state[location_id])
@@ -432,7 +509,7 @@ class FakeLocServer:
             elif mid in st["multi"]:
                 m = st["multi"][mid]
                 m["Stops"] = [x for x in m["Stops"] if x["singleLoc"]["loc_id"] != i]
-            self.bin.append({"loc_id": i, "location_id": location_id})
+            self.bin.append(binned[i])
         return True
 
     def fetch_shape(self, location_id):

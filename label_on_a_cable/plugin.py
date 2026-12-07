@@ -67,6 +67,8 @@ class LabelOnACablePlugin:
         # loc_ids the user confirmed for deletion in the last push preview
         self._pending_delete_ids = []
         self._pending_rebase = None     # merge with LOC for the confirmed push
+        self._pending_matched_ids = set()  # LOC records the confirmed push accounts for
+        self._push_matched_ids = set()
         self._push_rebase = None
 
     _SNAP_TOLERANCE_KEY = "LOC/snap_tolerance"
@@ -858,8 +860,21 @@ class LabelOnACablePlugin:
         # route stay on it, and a value changed on both sides is the
         # user's call (Brandon, 10 Nov 2026).
         from qgis.core import QgsProject, QgsVectorLayer
+        from .core.export_builder import align_route_ids, matched_loc_ids
         from .core.rebase import PulledBase, rebase_payload
         from .ui.reconcile_dialog import KEEP_THEIRS, confirm_conflicts
+        # A structure deleted and added back gets new ids from Generate,
+        # and LOC revives the binned records under their old ones: send
+        # LOC's ids, as the server matches them within the route anyway
+        # (Brandon, 7 Dec 2026: revived stops read as field captures).
+        realigned = align_route_ids(payload, server_locs)
+        if realigned:
+            QgsMessageLog.logMessage(
+                f"{len(realigned)} route record(s) take the id LOC holds them "
+                "under: " + ", ".join(f"{uid or old} ({old} -> {new})"
+                                      for old, new, uid in realigned),
+                "LOC Push", Qgis.MessageLevel.Info,
+            )
         project = QgsProject.instance()
         mapped = [project.mapLayer(lm.layer_id) for lm in self.layer_mappings]
         rebase = rebase_payload(
@@ -930,6 +945,7 @@ class LabelOnACablePlugin:
             return
         self._pending_delete_ids = plan.delete_ids
         self._pending_rebase = rebase
+        self._pending_matched_ids = matched_loc_ids(payload, server_locs)
 
         summary = payload_summary(payload)
         # Routes that matched no structures push with line-endpoint
@@ -996,6 +1012,8 @@ class LabelOnACablePlugin:
         )
         self._pending_delete_ids = []
         self._push_rebase, self._pending_rebase = self._pending_rebase, None
+        self._push_matched_ids = self._pending_matched_ids
+        self._pending_matched_ids = set()
         self._push_task.taskCompleted.connect(self._on_push_done)
         self._push_task.taskTerminated.connect(self._on_push_done)
         QgsApplication.taskManager().addTask(self._push_task)
@@ -1071,8 +1089,12 @@ class LabelOnACablePlugin:
         for m in task.payload.get("multiLocs", []):
             if m.get("id") in self._pulled_multi_stop_counts:
                 self._pulled_multi_stop_counts[m["id"]] = len(m.get("Stops") or [])
+        # What LOC holds the pushed records under, not only the ids the
+        # payload carried: a structure matched by asset id keeps LOC's id,
+        # and a later delete of it must find that id among the known ones.
+        matched, self._push_matched_ids = self._push_matched_ids, set()
         remember_loc_ids(task.payload.get("location_id", ""),
-                         payload_loc_ids(task.payload),
+                         payload_loc_ids(task.payload) | matched,
                          forget=task.deleted_ids)
 
         message = task.message or "Push complete."

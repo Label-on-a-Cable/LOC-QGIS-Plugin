@@ -957,13 +957,103 @@ def _strip_braces(value) -> str:
     return str(value or "").strip().strip("{}")
 
 
+def _route_matches(payload: dict, locs_data: dict) -> Dict[Tuple[int, int], str]:
+    """The LOC each routed record of *payload* stands for when its
+    ``loc_id`` is one the location does not hold, as loc-next (v1.32.1)
+    matches it: the record already in the same route (by route id) with
+    the same asset id, among those the payload's route does not name by
+    id.  ``{(route index, -1 for the cable / stop index): LOC loc_id}``.
+
+    The plugin mints new ids for a structure deleted and then added back,
+    and LOC revives the binned records under their old ids (Brandon,
+    7 Dec 2026); matched by id alone, the revived stops read as field
+    captures (capture mode) or as records to delete.
+    """
+    index = server_loc_index(locs_data)
+    routes = {}
+    for m in (locs_data or {}).get("multiLoc", []) or []:
+        mid = _strip_braces(m.get("id", ""))
+        if mid:
+            routes[mid] = m
+
+    def member(rec: dict) -> Tuple[str, str]:
+        return (_strip_braces((rec or {}).get("loc_id", "")),
+                ((rec or {}).get("unique_asset_id") or "").strip())
+
+    out: Dict[Tuple[int, int], str] = {}
+    taken: set = set()
+    for ri, ml in enumerate(payload.get("multiLocs", []) or []):
+        live = routes.get(_strip_braces(ml.get("id", "")))
+        if not live:
+            continue
+        dual = ml.get("dualLoc") if isinstance(ml.get("dualLoc"), dict) else {}
+        stops = [(s.get("singleLoc") if isinstance(s.get("singleLoc"), dict) else {})
+                 for s in ml.get("Stops", []) or []]
+        named = {_strip_braces(r.get("loc_id", "")) for r in [dual, *stops]} - {""}
+        ldual = (live.get("dualLoc") or live.get("dualLOC")
+                 or live.get("dual_loc") or {})
+        lstops = [(s.get("singleLoc") or s.get("singleLOC") or s.get("single_loc") or {})
+                  for s in sorted(live.get("Stops", live.get("stops", [])) or [],
+                                  key=lambda s: s.get("stopNumber", 0))]
+
+        def held(rec: dict, ltype: str) -> bool:
+            return index.get(_strip_braces(rec.get("loc_id", "")), ("", ""))[1] == ltype
+
+        lid, uid = member(ldual)
+        if dual and not held(dual, "dual") and lid and lid not in named \
+                and lid not in taken and uid and uid == member(dual)[1]:
+            out[(ri, -1)] = lid
+            taken.add(lid)
+        free = [member(s) for s in lstops]
+        for si, st in enumerate(stops):
+            if not st or held(st, "single"):
+                continue
+            uid = member(st)[1]
+            hit = next((l for l, u in free
+                        if l and u and u == uid and l not in named and l not in taken), None)
+            if hit:
+                out[(ri, si)] = hit
+                taken.add(hit)
+    return out
+
+
+def align_route_ids(payload: dict, locs_data: dict) -> List[Tuple[str, str, str]]:
+    """Give each routed record that LOC holds under another id (see
+    :func:`_route_matches`) LOC's ids, so the merge, the deletion plan,
+    the stamps and the pulled copies all follow the record LOC keeps.
+    Returns ``(old loc_id, LOC's loc_id, asset id)`` per record changed."""
+    index = server_loc_index(locs_data)
+    live = {}
+    for m in (locs_data or {}).get("multiLoc", []) or []:
+        d = m.get("dualLoc") or m.get("dualLOC") or m.get("dual_loc") or {}
+        if d.get("loc_id"):
+            live[d["loc_id"]] = d
+        for s in m.get("Stops", m.get("stops", [])) or []:
+            sl = s.get("singleLoc") or s.get("singleLOC") or s.get("single_loc") or {}
+            if sl.get("loc_id"):
+                live[sl["loc_id"]] = sl
+    changed = []
+    multis = payload.get("multiLocs", []) or []
+    for (ri, si), lid in _route_matches(payload, locs_data).items():
+        ml = multis[ri]
+        rec = ml["dualLoc"] if si < 0 else ml["Stops"][si]["singleLoc"]
+        old = rec.get("loc_id", "")
+        rec["loc_id"] = lid
+        origin = (live.get(lid) or {}).get("origin_id")
+        if origin:
+            rec["origin_id"] = origin
+        changed.append((old, lid, index.get(lid, (rec.get("unique_asset_id", ""), ""))[0]))
+    return changed
+
+
 def _unused_server_locs(
     payload: dict,
     locs_data: dict,
 ) -> List[Tuple[str, str, str]]:
     """``(loc_id, unique_asset_id, loc_type)`` of every server LOC the
     payload does not account for, following the server's matching rules
-    (loc-next v1.29.1): routed cables and stops by ``loc_id``; standalone
+    (loc-next v1.32.1): routed cables and stops by ``loc_id``, else the
+    record in the same route with the same asset id; standalone
     structures and cables by ``loc_id`` when the payload carries one the
     location holds, else by ``unique_asset_id``.
     """
@@ -1006,6 +1096,7 @@ def _unused_server_locs(
             slid = _strip_braces(sloc.get("loc_id", "") if isinstance(sloc, dict) else "")
             if slid and index.get(slid, ("", ""))[1] == "single":
                 used.add(slid)
+    used |= set(_route_matches(payload, locs_data).values())
 
     out = [(lid, uid, ltype) for lid, (uid, ltype) in index.items()
            if lid not in used]
@@ -1074,6 +1165,15 @@ def plan_deletions(
     delete = [u for u in unused if u[0] in known_ids]
     kept = [u for u in unused if u[0] not in known_ids]
     return DeletionPlan(delete, kept, True, True)
+
+
+def matched_loc_ids(payload: dict, locs_data: dict) -> set:
+    """Every LOC the payload accounts for, by the server's matching rules:
+    the records LOC keeps under these ids after the push, whatever ids
+    the payload itself carries (a standalone structure matched by asset
+    id, for one)."""
+    index = server_loc_index(locs_data)
+    return set(index) - {lid for lid, _u, _t in _unused_server_locs(payload, locs_data)}
 
 
 def payload_loc_ids(payload: dict) -> set:

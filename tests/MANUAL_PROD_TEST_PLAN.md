@@ -144,6 +144,7 @@ on the map you pulled **before** the change.
 | 26c | As 24, the capture standing **on a cable** and captured without a name | → Pull now → Generate → Push | The cable gains a stop named `<Route ID>_<asset ID>` (never `_None`). | — |
 | 26d | A project mapped to your own layers | Click **Pull** on the toolbar | **Pull a Full Copy?** explains the "(LOC)" copy and points at Pull now; **Cancel** (default) adds nothing. **Pull a Copy**: the copy arrives, and Category Mapping › Preset lists "<location> before pull <time>", which loads your own mapping back. | — |
 | 26e | A pulled project | Save, close QGIS, reopen the project, map the "(LOC)" layers again, Generate, Push | **Pulled Layers Are Empty** (pulled layers are temporary and are lost when QGIS closes); nothing is pushed or deleted. | — |
+| 29 | A pulled project (or your own layers) | Delete a structure that stands on a route → Generate → Push (Yes); add it back where it stood, with its cable through it → Generate → Push; then Push again | The structure and its route stops leave LOC, then come back under their old ids (loc-next revives them from the bin). The push again shows **no** Map Is Behind LOC and no deletion prompt; nothing is created. | — |
 
 ### B4 — known limits (confirm they behave as documented, not fixed)
 
@@ -210,3 +211,4 @@ Copy and fill in (P = pass, F = fail, — = not run). Note the location and time
 | 26e Reopened pulled project | | | |
 | 27 Limit: drawn map | | | |
 | 28 Limit: deleted vs changed | | | |
+| 29 Structure removed and added back | | | |

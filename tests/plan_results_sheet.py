@@ -60,6 +60,7 @@ ROWS = [
     ("26e", "Reopened pulled project", ["own_layers_reopened"]),
     ("27", "Limit: drawn map", ["merge_27_"]),
     ("28", "Limit: deleted vs changed", ["merge_28_"]),
+    ("29", "Removed and added back", ["merge_29_"]),
 ]
 
 
