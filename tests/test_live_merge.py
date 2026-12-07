@@ -809,10 +809,14 @@ def test_live_merge_29_readded_structure(mx, user, shape):
     lv = mx.lv
     from test_live_videos import pull
     pull(lv)
-    # fewest route stops first; Howth has more than 16 structures with none
-    p = next((c for c in standalone_points(lv, mx.baseline, None) if c["stops"]), None)
+    # fewest route stops first, every one mid-route (Brandon's chamber):
+    # removing the structure at a cable's end keeps the cable's end stop
+    mid = {st["singleLoc"]["loc_id"] for m in mx.baseline.get("multiLoc", [])
+           for st in m.get("Stops", [])[1:-1] if st.get("singleLoc")}
+    p = next((c for c in standalone_points(lv, mx.baseline, None)
+              if c["stops"] and set(c["stops"]) <= mid), None)
     if p is None:
-        pytest.skip("no structure with route stops on this location")
+        pytest.skip("no structure with route stops, all mid-route, on this location")
     lines = _route_lines(set(p["stops"].values()))
     layer, uid_q = p["layer"], p["uid_q"]
     if shape == "own":
