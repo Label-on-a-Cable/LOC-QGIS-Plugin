@@ -73,7 +73,10 @@ def target(request, tmp_path, monkeypatch):
             srv.stop()
             assert may_write or not writes, "read-only live scenario sent a real push"
         request.addfinalizer(check_read_only)
-        seed_server(srv, tmp_path)
+        if os.environ.get("LOC_FAKE_SNAPSHOT"):
+            srv.load_snapshot(os.environ["LOC_FAKE_SNAPSHOT"])
+        else:
+            seed_server(srv, tmp_path)
         QgsProject.instance().clear()
         t = SimpleNamespace(base=srv.base_url, email="eng@test.io", password="secret",
                             gid="Test GID", location="Testing Location", server=srv)

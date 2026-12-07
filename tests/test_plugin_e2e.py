@@ -1865,6 +1865,94 @@ class TestPull:
         assert [c[1] for c in ui.msgbox.calls[n:]] == ["LOCs Will Be Deleted"]
         assert len(ui.server.bin) == 2
 
+    @pytest.mark.parametrize("order", ["handhole after the pair", "handhole first"])
+    def test_readded_structure_beside_a_colocated_pair_on_own_layer(self, ui, order):
+        """Staging Howth, 7 Dec 2026 (row 29, own structure layer): a
+        handhole shares its point with an enclosure's IN/OUT pair on a
+        pulled cable.  A structure further along is removed, pushed, then
+        drawn back with the cable as it was: the cable no longer lines up
+        with the pulled stops by position, and every vertex at the shared
+        point took one structure (IN, _2, OUT), so the other joined the
+        route again as a new stop (11 duplicates on OM_DUCT_10)."""
+        import copy
+        from qgis.core import QgsFeature, QgsVectorFileWriter, QgsVectorLayer
+        from helpers import X0, Y0
+        hx = (X0 + 100, Y0, {"PoleID": "HX", "PoleName": "Handhole X",
+                             "Height": "1", "Material": "Concrete"})
+        seed_server(ui.server, ui.tmp, extra_poles=[hx])
+        stops = next(m for m in ui.server.loc_state()["multi"].values()
+                     if m["multiName"] == "CBL-001")["Stops"]
+        if order == "handhole after the pair":        # Howth's order
+            i = next(i for i, x in enumerate(stops)
+                     if x["singleLoc"]["unique_asset_id"].endswith("Handhole X"))
+            moved = stops.pop(i)
+            j = next(j for j, x in enumerate(stops)
+                     if x["singleLoc"]["unique_asset_id"].endswith("Chamber 1_OUT"))
+            stops.insert(j + 1, moved)
+            for n, x in enumerate(stops):
+                x["stopNumber"] = n + 1
+        seeded = sorted(x["singleLoc"]["unique_asset_id"] for x in stops)
+        QgsProject.instance().clear()
+        from qgis.core import QgsCoordinateReferenceSystem
+        QgsProject.instance().setCrs(QgsCoordinateReferenceSystem(ITM))
+        save_project(ui.tmp, "fieldwork.qgz")
+        login(ui)
+        select_location(ui)
+        pull(ui)
+        generate(ui)
+        cables = self._layer_named("Fiber Cable (LOC)")
+        line = next(f for f in cables.getFeatures() if "CBL-001" in str(f["_mloc_json"]))
+        drawn = QgsGeometry(line.geometry())
+        # The poles become the user's own GeoPackage layer.
+        src = self._layer_named("Pole (LOC)")
+        lm = next(m for m in ui.plugin.layer_mappings if m.layer_id == src.id())
+        keep = [f for f in src.fields() if not f.name().startswith("_")]
+        mem = QgsVectorLayer(f"Point?crs={src.crs().authid()}", "own", "memory")
+        mem.dataProvider().addAttributes(keep)
+        mem.updateFields()
+        feats = []
+        for f in src.getFeatures():
+            g = QgsFeature(mem.fields())
+            g.setGeometry(f.geometry())
+            g.setAttributes([f[k.name()] for k in keep])
+            feats.append(g)
+        mem.dataProvider().addFeatures(feats)
+        path = str(ui.tmp / "own_poles.gpkg")
+        opts = QgsVectorFileWriter.SaveVectorOptions()
+        opts.driverName = "GPKG"
+        QgsVectorFileWriter.writeAsVectorFormatV3(
+            mem, path, QgsProject.instance().transformContext(), opts)
+        poles = QgsVectorLayer(path, "Poles", "ogr")
+        QgsProject.instance().addMapLayer(poles)
+        mine = copy.deepcopy(lm)
+        mine.layer_id, mine.layer_name = poles.id(), poles.name()
+        ui.plugin._on_mapping_accepted(
+            [mine if m.layer_id == lm.layer_id else m for m in ui.plugin.layer_mappings],
+            ui.plugin.snap_tolerance)
+        generate(ui)
+        push(ui)
+        p3 = next(f for f in poles.getFeatures() if f["Unique Asset Identifier"] == "P3")
+        again = QgsFeature(poles.fields())
+        again.setAttributes(p3.attributes())
+        again.setGeometry(p3.geometry())
+        ui.msgbox.default = YES
+        poles.dataProvider().deleteFeatures([p3.id()])
+        generate(ui)
+        push(ui)
+        poles.dataProvider().addFeatures([again])
+        cables.dataProvider().changeGeometryValues({line.id(): drawn})
+        generate(ui)
+        route = next(r for r in ui.plugin.cached_routes if r.line_name == "CBL-001")
+        where = {(s.display_name or s.original_name):
+                 QgsProject.instance().mapLayer(s.point_layer_id).name()
+                 for s in route.stops if s.point_layer_id}
+        assert where["CBL-001_Chamber 1_IN"] == where["CBL-001_Chamber 1_OUT"] == "Chamber (LOC)"
+        assert where["CBL-001_Handhole X"] == "Poles"
+        push(ui)
+        stops = next(m for m in ui.server.loc_state()["multi"].values()
+                     if m["multiName"] == "CBL-001")["Stops"]
+        assert sorted(x["singleLoc"]["unique_asset_id"] for x in stops) == seeded
+
     @pytest.mark.parametrize("capture", [True, False])
     def test_readded_stop_keeps_a_field_only_loc_filled(self, ui, capture):
         """Staging, 7 Dec 2026 (Howth OM_DUCT_10_Handhole 33): a route stop

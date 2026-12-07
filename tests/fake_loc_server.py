@@ -539,6 +539,67 @@ class FakeLocServer:
             self.bin.append(binned[i])
         return True
 
+    def load_snapshot(self, path, location_id=LOCATION_ID):
+        """Serve a real location's pull answer (a live run's baseline
+        JSON) as *location_id*, with categories derived from its records:
+        reproduces on the fake server what only a real location shows."""
+        data = json.load(open(path))
+        names = {"OM_FD_ENC": "Fiber Drop Splice Enclosure", "OM_SPC": "Splice Enclosure",
+                 "OM_HH": "Handhole", "OM_HE": "Home Enclosure", "OM_VAULT": "Vault",
+                 "OM_FIB": "Fiber Cable", "OM_DUCT": "Duct"}
+        cats = {}
+
+        def cat(cid, kind, rec, stop=False):
+            if not cid:
+                return
+            c = cats.setdefault(cid, {"id": cid, "LOC_type": kind, "fields": {},
+                                      "destination_fields": {}, "image": "",
+                                      "prefix": None, "stop": stop})
+            uid = rec.get("unique_asset_id") or ""
+            if c["prefix"] is None:
+                c["prefix"] = next((k for k in names if uid.startswith(k)), uid.split("_")[0])
+            for k in (rec.get("fields") or {}):
+                c["fields"][k] = None
+            for k in ((rec.get("LOCDestination") or {}).get("destination_fields") or {}):
+                c["destination_fields"][k] = None
+
+        def here(rec):
+            if isinstance(rec, dict) and "location_id" in rec:
+                rec["location_id"] = location_id
+            return rec
+
+        st = self.loc_state(location_id)
+        st["single"].clear(); st["dual"].clear(); st["multi"].clear()
+        for r in data.get("singleLOCs", []):
+            cat(r.get("category"), "single", r)
+            st["single"][r["loc_id"]] = here(r)
+        for r in data.get("dualLOCs", []):
+            cat(r.get("category"), "dual", r)
+            st["dual"][r["loc_id"]] = here(r)
+        for m in data.get("multiLoc", []):
+            here(m.get("dualLoc"))
+            cat(m["dualLoc"].get("category"), "dual", m["dualLoc"])
+            for x in m.get("Stops", []):
+                here(x["singleLoc"])
+                cat(x["singleLoc"].get("category"), "single", x["singleLoc"], stop=True)
+            st["multi"][m["id"]] = m
+        out = []
+        for c in cats.values():
+            base = names.get(c["prefix"], c["prefix"])
+            name = f"{base} Stops" if c["stop"] else base
+            fields = [{"name": "Unique Asset Identifier", "required": True},
+                      {"name": "Actual Asset Name"}] if c["LOC_type"] == "single" else \
+                     [{"name": "Route ID", "required": True}]
+            fields += [{"name": k} for k in c["fields"] if k not in
+                       ("Unique Asset Identifier", "Actual Asset Name", "Route ID")]
+            cd = {"id": c["id"], "name": name, "LOC_type": c["LOC_type"],
+                  "fields": fields, "image": ""}
+            if c["LOC_type"] == "dual":
+                cd["destination_fields"] = [{"name": k} for k in c["destination_fields"]]
+            out.append(cd)
+        self.categories = out
+        return out
+
     def fetch_shape(self, location_id):
         st = self.loc_state(location_id)
         return {

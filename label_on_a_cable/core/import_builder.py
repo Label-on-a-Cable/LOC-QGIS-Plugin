@@ -546,6 +546,16 @@ def reconstruct_routes(
             # enclosure inside a handhole, say) they tell us which of the
             # co-located point features each stop really is.
             raw_stops = _raw_stop_info(feat, len(vertices) - 2) if multi_id else []
+            # A reshaped line (a structure drawn back onto it, say) no longer
+            # lines up with the server stops by position.  The stops standing
+            # at each coordinate still tell co-located structures apart; without
+            # them every vertex of the run took the first structure there (an
+            # enclosure's IN, "_2", OUT), and a handhole on the user's own layer
+            # then joined the route a second time.
+            raw_at: Dict[Tuple[float, float], List[dict]] = {}
+            if multi_id and not raw_stops:
+                for info in _raw_stop_info(feat, None):
+                    raw_at.setdefault(info["key"], []).append(info)
             free_ids = {i for i in _safe_feat_attr(feat, "_free_stops").split(",") if i}
             free_at: Dict[Tuple[float, float], List[dict]] = {}
             free_used: Set[str] = set()
@@ -597,9 +607,14 @@ def reconstruct_routes(
 
                     # One match per vertex in the run: co-located
                     # structures are told apart by the server stop names.
-                    infos = [raw_stops[v_idx - 1 + j]
-                             if v_idx - 1 + j < len(raw_stops) else None
-                             for j in range(run)]
+                    if raw_stops:
+                        infos = [raw_stops[v_idx - 1 + j]
+                                 if v_idx - 1 + j < len(raw_stops) else None
+                                 for j in range(run)]
+                    else:
+                        here_now = raw_at.get(key, [])
+                        infos = [here_now.pop(0) if here_now else None
+                                 for _ in range(run)]
                     matches = [
                         find_point(key, prefer_cat=stop_cat_id,
                                    want_in=(info or {}).get("uid", ""),
