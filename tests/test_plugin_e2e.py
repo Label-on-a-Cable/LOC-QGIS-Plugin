@@ -634,6 +634,37 @@ class TestCaptureModeDeletes:
         assert not any("CH1" in s["unique_asset_id"] for s in self._all_singles(ui))
         assert len(ui.server.bin) == 3
 
+    def test_readded_chamber_removed_again_straight_away(self, ui):
+        """Remove → push → add back → push → remove again → push, with no
+        push in between: the project must know the ids LOC revived."""
+        from qgis.core import QgsFeature
+        self._capture(ui)
+        layers = design_project(ui)
+        generate(ui)
+        push(ui)
+        chambers = layers["chambers"]
+        ch1 = next(f for f in chambers.getFeatures() if f["ChamberID"] == "CH1")
+        again = QgsFeature(chambers.fields())
+        again.setAttributes(ch1.attributes())
+        again.setGeometry(ch1.geometry())
+        ui.msgbox.default = YES
+        chambers.dataProvider().deleteFeatures([ch1.id()])
+        generate(ui)
+        push(ui)
+        chambers.dataProvider().addFeatures([again])
+        generate(ui)
+        push(ui)
+        assert ui.server.bin == []
+        chambers.dataProvider().deleteFeatures(
+            [f.id() for f in chambers.getFeatures() if f["ChamberID"] == "CH1"])
+        generate(ui)
+        n = len(ui.msgbox.calls)
+        push(ui)
+        assert "Map Is Behind LOC" not in [c[1] for c in ui.msgbox.calls[n:]]
+        assert not any("Chamber 1" in s["unique_asset_id"] or s["unique_asset_id"] == "CH1"
+                       for s in self._all_singles(ui))
+        assert len(ui.server.bin) == 3
+
     def test_readded_chamber_is_not_listed_for_deletion(self, ui):
         _layers, n = self._readd_chamber_flow(ui)
         assert [c[1] for c in ui.msgbox.calls[n:]] == []
@@ -1804,6 +1835,35 @@ class TestPull:
                      if m["multiName"] == "CBL-001")["Stops"]
         uids = [x["singleLoc"]["unique_asset_id"] for x in stops]
         assert "CBL-001_Pole 3" in uids and len(uids) == len(set(uids)), uids
+
+    @pytest.mark.parametrize("capture", [True, False])
+    def test_readded_structure_removed_again_on_pulled_layers(self, ui, capture):
+        from qgis.core import NULL, QgsFeature
+        if capture:
+            ui.server.capture_projects.add("p-1")
+        self._pull_project(ui)
+        generate(ui)
+        poles = self._layer_named("Pole (LOC)")
+        p3 = next(f for f in poles.getFeatures() if f["Unique Asset Identifier"] == "P3")
+        again = QgsFeature(poles.fields())
+        again.setAttributes([NULL if n.startswith("_") else p3[n]
+                             for n in poles.fields().names()])
+        again.setGeometry(p3.geometry())
+        ui.msgbox.default = YES
+        poles.dataProvider().deleteFeatures([p3.id()])
+        generate(ui)
+        push(ui)
+        poles.dataProvider().addFeatures([again])
+        generate(ui)
+        push(ui)
+        assert ui.server.bin == []
+        poles.dataProvider().deleteFeatures(
+            [f.id() for f in poles.getFeatures() if f["Unique Asset Identifier"] == "P3"])
+        generate(ui)
+        n = len(ui.msgbox.calls)
+        push(ui)
+        assert [c[1] for c in ui.msgbox.calls[n:]] == ["LOCs Will Be Deleted"]
+        assert len(ui.server.bin) == 2
 
     def test_stop_removed_in_review_stays_removed_after_generate(self, ui):
         """Pull → Generate → Remove a stop → push.  Later in the same

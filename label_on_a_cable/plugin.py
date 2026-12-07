@@ -68,6 +68,7 @@ class LabelOnACablePlugin:
         self._pending_delete_ids = []
         self._pending_rebase = None     # merge with LOC for the confirmed push
         self._pending_matched_ids = set()  # LOC records the confirmed push accounts for
+        self._pending_read_back = False    # the confirmed push creates records
         self._push_matched_ids = set()
         self._push_rebase = None
 
@@ -946,6 +947,8 @@ class LabelOnACablePlugin:
         self._pending_delete_ids = plan.delete_ids
         self._pending_rebase = rebase
         self._pending_matched_ids = matched_loc_ids(payload, server_locs)
+        from .core.export_builder import has_new_records
+        self._pending_read_back = has_new_records(payload, server_locs)
 
         summary = payload_summary(payload)
         # Routes that matched no structures push with line-endpoint
@@ -1009,7 +1012,9 @@ class LabelOnACablePlugin:
         self._push_task = PushTask(
             self.api, payload,
             delete_ids=self._pending_delete_ids,
+            read_back=self._pending_read_back,
         )
+        self._pending_read_back = False
         self._pending_delete_ids = []
         self._push_rebase, self._pending_rebase = self._pending_rebase, None
         self._push_matched_ids = self._pending_matched_ids
@@ -1071,8 +1076,17 @@ class LabelOnACablePlugin:
         # Stamp payload IDs onto layer features so subsequent pushes
         # are treated as updates rather than creates.
         from .core.export_builder import (
-            payload_loc_ids, remember_loc_ids, stamp_ids_after_push,
+            align_route_ids, matched_loc_ids, payload_loc_ids,
+            remember_loc_ids, stamp_ids_after_push,
         )
+        # Records the push created may have been revived from LOC's bin
+        # under their old ids: the stamps, the pulled routes and the known
+        # ids take what LOC holds now, so removing the structure again
+        # straight away still deletes it.
+        matched, self._push_matched_ids = self._push_matched_ids, set()
+        if task.locs_after is not None:
+            align_route_ids(task.payload, task.locs_after)
+            matched |= matched_loc_ids(task.payload, task.locs_after)
         stamp_ids_after_push(task.payload)
         # The pulled copies move forward to what the user pushed.
         rebase, self._push_rebase = self._push_rebase, None
@@ -1092,7 +1106,6 @@ class LabelOnACablePlugin:
         # What LOC holds the pushed records under, not only the ids the
         # payload carried: a structure matched by asset id keeps LOC's id,
         # and a later delete of it must find that id among the known ones.
-        matched, self._push_matched_ids = self._push_matched_ids, set()
         remember_loc_ids(task.payload.get("location_id", ""),
                          payload_loc_ids(task.payload) | matched,
                          forget=task.deleted_ids)

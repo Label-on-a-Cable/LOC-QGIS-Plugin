@@ -189,10 +189,14 @@ class PushTask(QgsTask):
     """Execute the real push to LOCs/plugin-v3."""
 
     def __init__(self, api_client: ApiClient, payload: dict,
-                 delete_ids=None):
+                 delete_ids=None, read_back=False):
         super().__init__("Pushing to LOC", TASK_CAN_CANCEL)
         self.api = api_client
         self.payload = payload
+        # The push creates records: read the location back afterwards, as
+        # LOC may revive them from its bin under their old ids.
+        self.read_back = read_back
+        self.locs_after: Optional[dict] = None
         # LOCs the user confirmed for deletion.  After the push the task
         # makes sure they are gone: a capture-mode project's push deletes
         # nothing (loc-next merge mode), so the task bins what is left.
@@ -221,6 +225,12 @@ class PushTask(QgsTask):
                 self.message = "Push complete."
             if self.delete_ids:
                 self._finish_deletions()
+            if self.read_back:
+                try:
+                    self.locs_after = self.api.get_locs_for_location(
+                        self.payload.get("location_id", ""))
+                except Exception:  # noqa: BLE001 - the push stands
+                    self.locs_after = None
         except LOCAPIException as exc:
             self.error = str(exc)
             self.network_error = isinstance(exc, NetworkException)

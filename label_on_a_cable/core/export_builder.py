@@ -1176,6 +1176,36 @@ def matched_loc_ids(payload: dict, locs_data: dict) -> set:
     return set(index) - {lid for lid, _u, _t in _unused_server_locs(payload, locs_data)}
 
 
+def has_new_records(payload: dict, locs_data: dict) -> bool:
+    """True when the push would create a record LOC does not hold: one
+    LOC may instead revive from its bin under another id, which the
+    project only learns by reading the location after the push."""
+    index = server_loc_index(locs_data)
+    uids = {(uid, ltype) for uid, ltype in index.values() if uid}
+    matched = _route_matches(payload, locs_data)
+    for sl in payload.get("single_locs", []):
+        lid = _strip_braces((sl.get("attributes") or {}).get("loc_id", ""))
+        if index.get(lid, ("", ""))[1] != "single" \
+                and (sl.get("unique_asset_id") or "", "single") not in uids:
+            return True
+    for dl in payload.get("dual_locs", []):
+        lid = _strip_braces(dl.get("loc_id", ""))
+        if index.get(lid, ("", ""))[1] != "dual" \
+                and (dl.get("unique_asset_id") or "", "dual") not in uids:
+            return True
+    for ri, ml in enumerate(payload.get("multiLocs", []) or []):
+        dual = ml.get("dualLoc") or {}
+        if index.get(_strip_braces(dual.get("loc_id", "")), ("", ""))[1] != "dual" \
+                and (ri, -1) not in matched:
+            return True
+        for si, st in enumerate(ml.get("Stops", []) or []):
+            sl = st.get("singleLoc") or {}
+            if index.get(_strip_braces(sl.get("loc_id", "")), ("", ""))[1] != "single" \
+                    and (ri, si) not in matched:
+                return True
+    return False
+
+
 def payload_loc_ids(payload: dict) -> set:
     """Every loc_id a payload carries (standalone, route cables, stops)."""
     ids = set()

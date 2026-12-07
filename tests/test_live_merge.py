@@ -752,13 +752,60 @@ def _route_lines(route_ids):
     return out
 
 
+def _feature_by_uid(layer, uid_q, uid):
+    return next(f for f in layer.getFeatures() if str(f[uid_q]) == uid)
+
+
+def _remove(mx, user, lv, layer, uid_q, p, what):
+    f = _feature_by_uid(layer, uid_q, p["uid"])
+    user_delete(lv, layer, f.id(), p["uid"])
+    generate(lv)
+    close_review(lv)
+    n = len(user.boxes)
+    push(mx, user, what, plan={"LOCs Will Be Deleted": "Yes"})
+    titles = [b["title"] for b in user.since(n)]
+    s = mx.server()
+    want = {p["lid"], *p["stops"]}
+    left = want - set(records(s))
+    mx.step(f"LOC: {p['uid']} and its route stops left; no Map Is Behind LOC",
+            f"{len(want)} LOC(s) left", f"{len(left)} left; prompts {titles}",
+            left == want and "Map Is Behind LOC" not in titles)
+    return s
+
+
+def _add_back(mx, user, lv, layer, again, lines, p, what):
+    assert layer.startEditing() or layer.isEditable()
+    assert layer.addFeature(QgsFeature(again))
+    assert layer.commitChanges(), layer.commitErrors()
+    for line_layer, fid, geom in lines:
+        assert line_layer.startEditing() or line_layer.isEditable()
+        assert line_layer.changeGeometry(fid, geom)
+        assert line_layer.commitChanges(), line_layer.commitErrors()
+    act(lv, f"Action: add {p['uid']} back where it stood, redraw its cable(s) "
+            "through it → Save Edits")
+    generate(lv)
+    close_review(lv)
+    push(mx, user, what, plan={"Map Is Behind LOC": "Push"})
+    s = mx.server()
+    want = {p["lid"], *p["stops"]}
+    back = want & set(records(s))
+    mx.step("LOC revived the binned records under their old ids",
+            f"{len(want)} LOC(s) back", f"{len(back)} back", back == want)
+    mx.check("LOC equals the location before the scenario", mx.baseline, s)
+    return s
+
+
 @title("Plan 29 · remove a structure on a route → push → add it back → push → push again")
-def test_live_merge_29_readded_structure(mx, user):
+@pytest.mark.parametrize("shape", ["pulled", "own"])
+def test_live_merge_29_readded_structure(mx, user, shape):
     """Brandon, 7 Dec 2026: a chamber removed and pushed (it and its route
     stops binned), added back and pushed (LOC revives the binned records
     under their old ids; the plugin had minted new stop ids), then the
     next push called the revived stops field captures (Map Is Behind LOC)
-    or, outside capture mode, listed them for deletion."""
+    or, outside capture mode, listed them for deletion.  *shape* "own":
+    the structures sit on the user's own GeoPackage layer (Brandon's
+    layers are his own); the cables stay pulled, so their routes keep
+    LOC's ids (a drawn cable layer is the known limit of row 27)."""
     lv = mx.lv
     from test_live_videos import pull
     pull(lv)
@@ -772,39 +819,25 @@ def test_live_merge_29_readded_structure(mx, user):
             break
     if p is None:
         pytest.skip("no structure with route stops on this location")
-    old_stops = set(p["stops"])
-    layer, f = find_point(p["lid"])
+    lines = _route_lines(set(p["stops"].values()))
+    layer, uid_q = p["layer"], p["uid_q"]
+    if shape == "own":
+        from test_live_own_layers import _own_copy
+        layer, uid_q, _w = _own_copy(lv, p, lv.tmp)
+        generate(lv)
+        close_review(lv)
+        push(mx, user, "first push from my own layer", titles=[])
+        mx.check("LOC after the first push from my own layer", mx.baseline, mx.server())
+    f = _feature_by_uid(layer, uid_q, p["uid"])
     again = QgsFeature(layer.fields())
     again.setAttributes([None if n.startswith("_") else f[n] for n in layer.fields().names()])
     again.setGeometry(QgsGeometry(f.geometry()))
-    lines = _route_lines(set(p["stops"].values()))
 
-    user_delete(lv, layer, f.id(), p["uid"])
-    generate(lv)
-    close_review(lv)
-    push(mx, user, f"{p['uid']} removed → push", plan={"LOCs Will Be Deleted": "Yes"})
-    s1 = mx.server()
-    gone = {p["lid"], *old_stops} - set(records(s1))
-    mx.step("LOC: the structure and its route stops left", f"{1 + len(old_stops)} LOC(s)",
-            f"{len(gone)} left", gone == {p["lid"], *old_stops})
-
-    assert layer.startEditing() or layer.isEditable()
-    assert layer.addFeature(again)
-    assert layer.commitChanges(), layer.commitErrors()
-    for line_layer, fid, geom in lines:
-        assert line_layer.startEditing() or line_layer.isEditable()
-        assert line_layer.changeGeometry(fid, geom)
-        assert line_layer.commitChanges(), line_layer.commitErrors()
-    act(lv, f"Action: add {p['uid']} back where it stood, redraw its cable(s) "
-            "through it → Save Edits")
-    generate(lv)
-    close_review(lv)
-    push(mx, user, f"{p['uid']} added back → push", plan={"Map Is Behind LOC": "Push"})
-    s2 = mx.server()
-    back = {p["lid"], *old_stops} & set(records(s2))
-    mx.step("LOC revived the binned records under their old ids",
-            f"{1 + len(old_stops)} LOC(s) back", f"{len(back)} back",
-            back == {p["lid"], *old_stops})
+    _remove(mx, user, lv, layer, uid_q, p, f"{p['uid']} removed → push")
+    _add_back(mx, user, lv, layer, again, lines, p, f"{p['uid']} added back → push")
+    # Removed again straight away: the project must know the revived ids.
+    _remove(mx, user, lv, layer, uid_q, p, f"{p['uid']} removed again straight away → push")
+    s2 = _add_back(mx, user, lv, layer, again, lines, p, f"{p['uid']} added back again → push")
 
     nlog = len(user.log)
     push(mx, user, "push again (Brandon: the next push from this map)", titles=[], want=(0, 0))
