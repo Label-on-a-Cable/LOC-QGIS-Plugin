@@ -1865,6 +1865,53 @@ class TestPull:
         assert [c[1] for c in ui.msgbox.calls[n:]] == ["LOCs Will Be Deleted"]
         assert len(ui.server.bin) == 2
 
+    @pytest.mark.parametrize("capture", [True, False])
+    def test_readded_stop_keeps_a_field_only_loc_filled(self, ui, capture):
+        """Staging, 7 Dec 2026 (Howth OM_DUCT_10_Handhole 33): a route stop
+        whose Duct ID nothing on the map fills is binned with its structure
+        and drawn back.  QGIS sends "N/A"; LOC keeps the binned value
+        (loc-next 08d62a9).  The pulled copy took the pushed "N/A", so the
+        next push called the Duct ID changed in LOC (Map Is Behind LOC)."""
+        import copy
+        from qgis.core import NULL, QgsFeature
+        if capture:
+            ui.server.capture_projects.add("p-1")
+        self._pull_project(ui)
+        # Nothing on the map fills a stop's Colour (Howth: Duct ID).
+        maps = copy.deepcopy(ui.plugin.layer_mappings)
+        for lm in maps:
+            lm.stop_field_mappings = []
+        ui.plugin._on_mapping_accepted(maps, ui.plugin.snap_tolerance)
+        generate(ui)
+        poles = self._layer_named("Pole (LOC)")
+        p3 = next(f for f in poles.getFeatures() if f["Unique Asset Identifier"] == "P3")
+        again = QgsFeature(poles.fields())
+        again.setAttributes([NULL if n.startswith("_") else p3[n]
+                             for n in poles.fields().names()])
+        again.setGeometry(p3.geometry())
+        ui.msgbox.default = YES
+        poles.dataProvider().deleteFeatures([p3.id()])
+        generate(ui)
+        push(ui)
+        poles.dataProvider().addFeatures([again])
+        generate(ui)
+        push(ui)
+        assert ui.server.bin == []
+
+        def colour():
+            return next(x["singleLoc"] for m in ui.server.loc_state()["multi"].values()
+                        for x in m["Stops"]
+                        if x["singleLoc"]["unique_asset_id"] == "CBL-001_Pole 3"
+                        )["fields"].get("Colour")
+        assert colour() == "Blue"
+        fid = next(f.id() for f in poles.getFeatures() if f["Unique Asset Identifier"] == "P5")
+        poles.dataProvider().changeAttributeValues({fid: {poles.fields().indexOf("Material"): "Wood"}})
+        generate(ui)
+        n = len(ui.msgbox.calls)
+        push(ui)
+        assert [c[1] for c in ui.msgbox.calls[n:]] == []
+        assert colour() == "Blue"
+
     def test_stop_removed_in_review_stays_removed_after_generate(self, ui):
         """Pull → Generate → Remove a stop → push.  Later in the same
         session a layer edit and Generate rebuild the route from the line,

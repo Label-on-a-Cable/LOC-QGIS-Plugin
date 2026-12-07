@@ -137,6 +137,22 @@ def _changed(sent, stored):
     return any(k in sent and sent[k] != stored.get(k) for k in _CONTENT)
 
 
+def _keep_held(pushed, held):
+    """loc-next's revive: blank pushed values keep the held ones."""
+    blank = ("", "N/A", "NULL", "None")
+    if not isinstance(pushed, dict) or not isinstance(held, dict):
+        return pushed
+    out = dict(pushed)
+    for k, v in pushed.items():
+        h = held.get(k)
+        if isinstance(v, dict) and isinstance(h, dict):
+            out[k] = _keep_held(v, h)
+        elif (v is None or str(v).strip() in blank) and h is not None \
+                and str(h).strip() not in blank:
+            out[k] = h
+    return out
+
+
 class FakeLocServer:
     """Owns the HTTP server thread and the mutable API state."""
 
@@ -233,13 +249,18 @@ class FakeLocServer:
             kind, r = recs.get(i, ("", {}))
             out.append({"loc_id": i, "location_id": location_id, "kind": kind,
                         "unique_asset_id": r.get("unique_asset_id"),
-                        "origin_id": r.get("origin_id")})
+                        "origin_id": r.get("origin_id"),
+                        "fields": copy.deepcopy(r.get("fields")),
+                        "destination_fields": copy.deepcopy(
+                            (r.get("LOCDestination") or {}).get("destination_fields"))})
         return out
 
     def _revive(self, location_id, rec, kind, dry=False):
         """loc-next v1.32.1: a push that would create a LOC the location's
         bin holds (by loc_id, else by asset id and type) restores it under
-        its old id.  Returns the bin entry, or None."""
+        its old id; a field the push sends blank ("N/A") keeps the value
+        the binned record held (loc-next 08d62a9).  Returns the bin entry,
+        or None."""
         lid, uid = rec.get("loc_id"), rec.get("unique_asset_id")
         mine = [b for b in self.bin if b["location_id"] == location_id]
         hit = next((b for b in reversed(mine) if lid and b["loc_id"] == lid), None) \
@@ -247,6 +268,12 @@ class FakeLocServer:
                      and b.get("kind") == kind), None)
         if hit is not None and not dry:
             self.bin.remove(hit)
+            if "fields" in rec:
+                rec["fields"] = _keep_held(rec["fields"], hit.get("fields"))
+            dest = rec.get("LOCDestination")
+            if isinstance(dest, dict) and "destination_fields" in dest:
+                dest["destination_fields"] = _keep_held(dest["destination_fields"],
+                                                        hit.get("destination_fields"))
         return hit
 
     def _resolve_routed(self, location_id, multis, dry=False):

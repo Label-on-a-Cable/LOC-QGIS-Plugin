@@ -1076,8 +1076,8 @@ class LabelOnACablePlugin:
         # Stamp payload IDs onto layer features so subsequent pushes
         # are treated as updates rather than creates.
         from .core.export_builder import (
-            align_route_ids, matched_loc_ids, payload_loc_ids,
-            remember_loc_ids, stamp_ids_after_push,
+            align_route_ids, fill_blank_fields, matched_loc_ids,
+            payload_loc_ids, remember_loc_ids, stamp_ids_after_push,
         )
         # Records the push created may have been revived from LOC's bin
         # under their old ids: the stamps, the pulled routes and the known
@@ -1087,6 +1087,8 @@ class LabelOnACablePlugin:
         if task.locs_after is not None:
             align_route_ids(task.payload, task.locs_after)
             matched |= matched_loc_ids(task.payload, task.locs_after)
+            # ...and the field values LOC kept where the push sent "N/A".
+            fill_blank_fields(task.payload, task.locs_after)
         stamp_ids_after_push(task.payload)
         # The pulled copies move forward to what the user pushed.
         rebase, self._push_rebase = self._push_rebase, None

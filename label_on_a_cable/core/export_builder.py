@@ -1046,6 +1046,72 @@ def align_route_ids(payload: dict, locs_data: dict) -> List[Tuple[str, str, str]
     return changed
 
 
+def _keep_held_fields(pushed, held):
+    """*pushed* fields with each blank value ("N/A", empty) replaced by the
+    value *held* has for that key, at any depth (loc-next's revive rule)."""
+    if not isinstance(pushed, dict) or not isinstance(held, dict):
+        return pushed
+    out = dict(pushed)
+    for key, val in pushed.items():
+        kept = held.get(key)
+        if isinstance(val, dict) and isinstance(kept, dict):
+            out[key] = _keep_held_fields(val, kept)
+        elif ((val is None or str(val).strip() in _BLANK_FIELD_VALUES)
+              and kept is not None and str(kept).strip() not in _BLANK_FIELD_VALUES):
+            out[key] = kept
+    return out
+
+
+def fill_blank_fields(payload: dict, locs_data: dict) -> int:
+    """Give each pushed record the values LOC kept where the push sent a
+    blank: LOC revives a binned record with the value it held for a field
+    QGIS sent "N/A" (a route stop's Duct ID), and the pulled copies taken
+    from the payload must hold that value, or the next push reads it as
+    changed in LOC.  Returns how many records changed."""
+    live: Dict[str, dict] = {}
+
+    def _add(rec):
+        if isinstance(rec, dict) and rec.get("loc_id"):
+            live[rec["loc_id"]] = rec
+
+    for s in (locs_data or {}).get("singleLOCs", []) or []:
+        _add(s)
+    for d in (locs_data or {}).get("dualLOCs", []) or []:
+        _add(d)
+    for m in (locs_data or {}).get("multiLoc", []) or []:
+        _add(m.get("dualLoc") or m.get("dualLOC") or m.get("dual_loc"))
+        for s in m.get("Stops", m.get("stops", [])) or []:
+            _add(s.get("singleLoc") or s.get("singleLOC") or s.get("single_loc"))
+
+    changed = 0
+
+    def _fill(rec):
+        nonlocal changed
+        held = live.get((rec or {}).get("loc_id", ""))
+        if not held:
+            return
+        before = (rec.get("fields"), (rec.get("LOCDestination") or {}).get("destination_fields"))
+        if "fields" in rec:
+            rec["fields"] = _keep_held_fields(rec["fields"], held.get("fields"))
+        dest = rec.get("LOCDestination")
+        if isinstance(dest, dict) and "destination_fields" in dest:
+            dest["destination_fields"] = _keep_held_fields(
+                dest["destination_fields"],
+                (held.get("LOCDestination") or {}).get("destination_fields"))
+        if before != (rec.get("fields"), (rec.get("LOCDestination") or {}).get("destination_fields")):
+            changed += 1
+
+    for s in payload.get("single_locs", []) or []:
+        _fill(s)
+    for d in payload.get("dual_locs", []) or []:
+        _fill(d)
+    for m in payload.get("multiLocs", []) or []:
+        _fill(m.get("dualLoc"))
+        for s in m.get("Stops", []) or []:
+            _fill(s.get("singleLoc"))
+    return changed
+
+
 def _unused_server_locs(
     payload: dict,
     locs_data: dict,
