@@ -400,8 +400,8 @@ def stops_on(data, rec):
 
 
 def standalone_points(lv, data, n):
-    """*n* pulled structures, each with a mapped, populated category field,
-    fewest route stops first.  (On Howth all but one structure carry route
+    """*n* pulled structures (all of them when *n* is None), each with a
+    mapped, populated category field, fewest route stops first.  (On Howth all but one structure carry route
     stops.)  Each pick lists the stop records standing on it."""
     singles = {s["loc_id"]: s for s in data.get("singleLOCs", [])}
     cands = []
@@ -428,6 +428,8 @@ def standalone_points(lv, data, n):
                               uid=str(f[uid_q]), old=str(f[fm.qgis_field]),
                               stops=stops_on(data, rec)))
     cands.sort(key=lambda c: (len(c["stops"]), c["uid"]))
+    if n is None:
+        return cands
     assert len(cands) >= n, f"only {len(cands)} structures with a mapped field"
     return cands[:n]
 

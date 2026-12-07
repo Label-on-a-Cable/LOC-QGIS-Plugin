@@ -809,14 +809,8 @@ def test_live_merge_29_readded_structure(mx, user, shape):
     lv = mx.lv
     from test_live_videos import pull
     pull(lv)
-    p = None
-    for n in (2, 4, 8, 16):                     # fewest route stops first
-        try:
-            p = next((c for c in standalone_points(lv, mx.baseline, n) if c["stops"]), None)
-        except AssertionError:
-            break
-        if p is not None:
-            break
+    # fewest route stops first; Howth has more than 16 structures with none
+    p = next((c for c in standalone_points(lv, mx.baseline, None) if c["stops"]), None)
     if p is None:
         pytest.skip("no structure with route stops on this location")
     lines = _route_lines(set(p["stops"].values()))
