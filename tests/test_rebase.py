@@ -111,3 +111,33 @@ def test_asset_id_two_loc_records_share_is_not_matched():
     live["singleLOCs"].append(dict(live["singleLOCs"][0], loc_id="b"))
     report = rebase_payload({"single_locs": [entry]}, PulledBase(), live)
     assert entry["fields"]["Size"] == "N/A" and report.new_records == 1
+
+
+def test_own_layer_push_keeps_keys_outside_the_category():
+    """ASU Blue Light Stanchions (staging, 9 Dec 2026): LOC holds legacy
+    field_1..3 and values under names the category does not list; the
+    user's own layer has no column for them, and the server replaces a
+    record's fields whole, so an unedited push deleted them."""
+    entry = _single("new-id", {"Zone": "Zone 5", "Building": "N/A"})
+    entry["attributes"].pop("unique_asset_id")
+    entry["unique_asset_id"] = "LA-001"
+    held = {"Zone": "Zone 5", "Building": "", "field_1": "N/A", "Lid Type": "Cast Iron"}
+    report = rebase_payload({"single_locs": [entry]}, PulledBase(), _live("a", held))
+    assert entry["fields"] == held
+    assert report.local_changes == 0
+
+
+def test_own_layer_edit_still_goes_out_beside_kept_keys():
+    entry = _single("a", {"Zone": "Zone 6"})
+    rebase_payload({"single_locs": [entry]}, PulledBase(),
+                   _live("a", {"Zone": "Zone 5", "Size": "8x10"}))
+    assert entry["fields"] == {"Zone": "Zone 6", "Size": "8x10"}
+
+
+def test_own_layer_cable_destination_keeps_locs_keys():
+    dual = {"loc_id": "c", "unique_asset_id": "LA-001", "actual_asset_name": "LA-001",
+            "origin_longitude": -6.1, "origin_latitude": 53.4, "fields": {},
+            "LOCDestination": {"destination_fields": {"Fibres": "N/A"}}}
+    rebase_payload({"dual_locs": [dual]}, PulledBase(),
+                   _live("c", {}, dest_fields={"destination_field_1": "", "Duct": "D1"}))
+    assert dual["LOCDestination"]["destination_fields"] == {"destination_field_1": "", "Duct": "D1"}

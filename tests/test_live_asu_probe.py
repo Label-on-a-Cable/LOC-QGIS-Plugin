@@ -12,6 +12,7 @@ overwrite.  LOC is re-read at the end and must be unchanged.
 Report: tests/reports/asu/<location id>.json
 """
 import json
+import os
 
 import pytest
 
@@ -46,8 +47,25 @@ def _fields(rec, key="fields"):
     return f if isinstance(f, dict) else {}
 
 
+def _by_uid(recs):
+    return {r.get("unique_asset_id"): r for r in recs.values() if r.get("unique_asset_id")}
+
+
+def _sent_records(payload):
+    """loc_id (or "uid:" + asset id when the payload has no id) → record."""
+    out = dict(_records(payload))
+    for sl in payload.get("single_locs", []) or []:
+        lid = (sl.get("attributes") or {}).get("loc_id") or sl.get("loc_id")
+        rec = dict(sl.get("attributes") or {}, **{k: v for k, v in sl.items() if k != "attributes"})
+        out.setdefault(lid or "uid:" + str(sl.get("unique_asset_id")), rec)
+    return out
+
+
 def _compare(before, payload):
-    held, sent = _records(before), _records(payload)
+    held, sent = _records(before), _sent_records(payload)
+    held_uid = _by_uid(held)
+    sent = {(lid if lid in held else (held_uid.get(r.get("unique_asset_id")) or {}).get("loc_id", lid)): r
+            for lid, r in sent.items()}
     lost, overwritten, blanked, added = [], [], [], []
     for lid, p in sent.items():
         h = held.get(lid)
@@ -121,6 +139,14 @@ def test_live_asu_probe(lv, monkeypatch):
               "held": {k: len(before.get(k, [])) for k in ("singleLOCs", "dualLOCs", "multiLoc")},
               "held_stops": sum(len(m.get("Stops") or []) for m in before.get("multiLoc", []))}
     pull(lv)
+    if os.environ.get("LOC_ASU_OWN") == "1":
+        from qgis.core import QgsProject, QgsVectorLayer, QgsWkbTypes
+        from test_live_own_layers import _own_copy
+        lm = next(m for m in lv.plugin.layer_mappings if m.category_id and isinstance(
+            QgsProject.instance().mapLayer(m.layer_id), QgsVectorLayer) and QgsWkbTypes.geometryType(
+            QgsProject.instance().mapLayer(m.layer_id).wkbType()) == QgsWkbTypes.PointGeometry)
+        _own_copy(lv, {"layer": QgsProject.instance().mapLayer(lm.layer_id), "lm": lm}, lv.tmp)
+        report["own_layer"] = lm.layer_name
     report["pulled_routes"] = len(lv.plugin.cached_routes or [])
     report["layers"] = [lm.layer_name for lm in lv.plugin.layer_mappings]
 
@@ -133,6 +159,9 @@ def test_live_asu_probe(lv, monkeypatch):
         seen["prompts"] = []
         n = len(lv.msgbox.calls)
         got = preview_then_cancel(lv)
+        if got.get("payload"):
+            (TESTS / "reports" / "asu" / f"{lid}-{tag.replace(' ', '_')}-payload.json").write_text(
+                json.dumps(got["payload"], default=str), encoding="utf-8")
         report[tag] = {
             "prompts": seen["prompts"],
             "message_boxes": [list(c) for c in lv.msgbox.calls[n:]],

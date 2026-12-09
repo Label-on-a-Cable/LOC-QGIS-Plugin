@@ -297,10 +297,26 @@ def _without_base(rec: dict, theirs: dict):
     from the user's own layer updated records nobody had edited (staging
     own-layers run, 2 Dec 2026)."""
     _keep_locs_blanks(rec.get("fields"), theirs.get("fields"))
+    _keep_locs_keys(rec.get("fields"), theirs.get("fields"))
     md, td = rec.get("LOCDestination"), theirs.get("LOCDestination")
     if isinstance(md, dict):
-        _keep_locs_blanks(md.get("destination_fields"),
-                          td.get("destination_fields") if isinstance(td, dict) else None)
+        tdf = td.get("destination_fields") if isinstance(td, dict) else None
+        _keep_locs_blanks(md.get("destination_fields"), tdf)
+        _keep_locs_keys(md.get("destination_fields"), tdf)
+
+
+def _keep_locs_keys(mf, tf):
+    """Keys LOC holds that the map has no column for (outside the category:
+    legacy field_N placeholders, ASU's Size / Lid Type) keep LOC's values.
+    The server replaces a record's fields whole, so leaving them out of a
+    push from the user's own layer deleted them (ASU Blue Light Stanchions,
+    staging 9 Dec 2026: field_1..3 dropped from 30 unedited records).  A
+    pulled layer merges into LOC's record and keeps them already."""
+    if not isinstance(mf, dict) or not isinstance(tf, dict):
+        return
+    for k, v in tf.items():
+        if k not in mf:
+            mf[k] = copy.deepcopy(v)
 
 
 def _sync_single_wrapper(entry: dict):
