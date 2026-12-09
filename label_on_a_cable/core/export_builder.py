@@ -1190,13 +1190,17 @@ class DeletionPlan:
                 checks afterwards either way.
     ``kept``    capture mode only: server LOCs this project has never held
                 (captured in the field since the last pull).  LOC keeps them.
+    ``held_back`` capture mode only: server LOCs no push can carry (see
+                :func:`uncarried_loc_ids`).  LOC keeps them, and they are
+                neither offered for deletion nor called field captures.
     """
 
-    def __init__(self, delete, kept, capture_mode, known):
+    def __init__(self, delete, kept, capture_mode, known, held_back=()):
         self.delete = delete
         self.kept = kept
         self.capture_mode = capture_mode
         self.known = known
+        self.held_back = list(held_back)
 
     @property
     def doomed(self) -> List[Tuple[str, str]]:
@@ -1212,6 +1216,7 @@ def plan_deletions(
     locs_data: dict,
     capture_mode: Optional[bool],
     known_ids: Optional[set],
+    categories=None,
 ) -> DeletionPlan:
     """Split the LOCs a push leaves out into those to delete and those LOC
     keeps.
@@ -1226,11 +1231,60 @@ def plan_deletions(
     the user confirms the list.
     """
     unused = _unused_server_locs(payload, locs_data)
-    if not capture_mode or known_ids is None:
-        return DeletionPlan(unused, [], bool(capture_mode), known_ids is not None)
+    if not capture_mode:
+        return DeletionPlan(unused, [], False, known_ids is not None)
+    # A record the pull could not put on a mapped layer is missing from
+    # every payload, whatever the user did: leaving it out is not a delete.
+    # (A normal project's push replaces the location, so there the prompt
+    # must still name them: the server bins whatever the push leaves out.)
+    uncarried = uncarried_loc_ids(locs_data, categories)
+    held_back = [u for u in unused if u[0] in uncarried]
+    unused = [u for u in unused if u[0] not in uncarried]
+    if known_ids is None:
+        return DeletionPlan(unused, [], True, False, held_back)
     delete = [u for u in unused if u[0] in known_ids]
     kept = [u for u in unused if u[0] not in known_ids]
-    return DeletionPlan(delete, kept, True, True)
+    return DeletionPlan(delete, kept, True, True, held_back)
+
+
+def uncarried_loc_ids(locs_data: dict, categories=None) -> set:
+    """loc_ids of the records LOC holds that no push from the plugin can
+    carry: a record with no category (or one *categories* no longer has),
+    and every record of a route whose cable has none.  The pull leaves
+    such a route off the map and puts such a point on a layer no category
+    is mapped to, so none of them is ever in a payload.
+
+    *categories*: the location's category ids (any container), or None to
+    check only for a missing category.
+    """
+    known_cats = None if categories is None else set(categories)
+
+    def carried(rec: dict) -> bool:
+        if "category" not in rec and "category_id" not in rec:
+            return True     # a shape that says nothing about it: as before
+        cat = rec.get("category") or rec.get("category_id") or ""
+        return bool(cat) and (known_cats is None or cat in known_cats)
+
+    out: set = set()
+    if not isinstance(locs_data, dict):
+        return out
+    for key in ("singleLOCs", "dualLOCs"):
+        for rec in locs_data.get(key, []) or []:
+            if rec.get("loc_id") and not carried(rec):
+                out.add(rec["loc_id"])
+    for mloc in locs_data.get("multiLoc", []) or []:
+        dual = (mloc.get("dualLoc") or mloc.get("dualLOC")
+                or mloc.get("dual_loc") or {})
+        if carried(dual):
+            continue
+        if dual.get("loc_id"):
+            out.add(dual["loc_id"])
+        for stop in mloc.get("Stops", mloc.get("stops", [])) or []:
+            sloc = (stop.get("singleLoc") or stop.get("singleLOC")
+                    or stop.get("single_loc") or {})
+            if sloc.get("loc_id"):
+                out.add(sloc["loc_id"])
+    return out
 
 
 def matched_loc_ids(payload: dict, locs_data: dict) -> set:

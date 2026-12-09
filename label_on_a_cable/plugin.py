@@ -901,7 +901,8 @@ class LabelOnACablePlugin:
         known = known_loc_ids(location_id)
         if self._pulled_loc_ids:
             known = (known or set()) | set(self._pulled_loc_ids)
-        plan = plan_deletions(payload, server_locs, capture_mode, known)
+        plan = plan_deletions(payload, server_locs, capture_mode, known,
+                              categories=self._categories_cache or None)
         doomed = plan.doomed
         total_server = len(server_loc_index(server_locs))
         QgsMessageLog.logMessage(
@@ -910,6 +911,15 @@ class LabelOnACablePlugin:
             "(captured in the field since the last pull)",
             "LOC Push", Qgis.MessageLevel.Info,
         )
+        if plan.held_back:
+            QgsMessageLog.logMessage(
+                f"{len(plan.held_back)} LOC(s) without a category, or on a route "
+                "whose cable has none, are not on the map and stay in LOC "
+                "untouched: " + ", ".join(
+                    f"{uid or '(no asset ID)'} ({ltype})"
+                    for _l, uid, ltype in plan.held_back[:50]),
+                "LOC Push", Qgis.MessageLevel.Info,
+            )
         if doomed:
             QgsMessageLog.logMessage(
                 "Push would delete "

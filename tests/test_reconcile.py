@@ -319,3 +319,59 @@ class SyncReportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _rec(loc_id, uid, cat):
+    return {"loc_id": loc_id, "unique_asset_id": uid, "category": cat}
+
+
+def _asu():
+    """ASU, 9 Dec 2026 (Tempe › OSP Passive Fiber Hub): the routes' cables
+    have no category, so the pull leaves them and their stops off the map;
+    an uncategorised point lands on a layer no category is mapped to."""
+    live = {
+        "singleLOCs": [_rec("spare", "Spare", None), _rec("v9", "Vault 9", "VAULT")],
+        "multiLoc": [{"id": "m1", "dualLoc": _rec("d1", "ISTB1-CDN", None),
+                      "Stops": [{"stopNumber": 1,
+                                 "singleLoc": _rec("st1", "ISTB1-CDN-Vault1", "VAULT")}]}],
+    }
+    payload = _payload(singles=[_sl_entry("Vault 9", "v9")])
+    return payload, live
+
+
+class UncarriedRecordTests(unittest.TestCase):
+    known = {"spare", "v9", "d1", "st1"}
+
+    def test_capture_mode_never_deletes_what_no_push_can_carry(self):
+        payload, live = _asu()
+        plan = plan_deletions(payload, live, True, self.known, categories={"VAULT"})
+        self.assertEqual(plan.delete, [])
+        self.assertEqual(plan.kept, [])
+        self.assertEqual(sorted(u for _l, u, _t in plan.held_back),
+                         ["ISTB1-CDN", "ISTB1-CDN-Vault1", "Spare"])
+
+    def test_nor_without_a_record_of_what_the_project_knows(self):
+        payload, live = _asu()
+        plan = plan_deletions(payload, live, True, None, categories={"VAULT"})
+        self.assertEqual(plan.delete, [])
+
+    def test_a_removed_categorised_record_is_still_deleted(self):
+        payload, live = _asu()
+        payload["single_locs"] = []
+        plan = plan_deletions(payload, live, True, self.known, categories={"VAULT"})
+        self.assertEqual([u for _l, u, _t in plan.delete], ["Vault 9"])
+
+    def test_a_category_loc_no_longer_has_is_not_carried(self):
+        payload, live = _asu()
+        payload["single_locs"] = []
+        plan = plan_deletions(payload, live, True, self.known, categories={"OTHER"})
+        self.assertIn("Vault 9", [u for _l, u, _t in plan.held_back])
+        self.assertEqual(plan.delete, [])
+
+    def test_normal_project_still_names_them(self):
+        """Without capture mode the server bins what the push leaves out,
+        so the prompt must still list them."""
+        payload, live = _asu()
+        plan = plan_deletions(payload, live, False, self.known, categories={"VAULT"})
+        self.assertEqual(sorted(u for _l, u, _t in plan.delete),
+                         ["ISTB1-CDN", "ISTB1-CDN-Vault1", "Spare"])
